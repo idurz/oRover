@@ -4,37 +4,36 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>oRover Debug Log</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}">
   </head>
 
-  <body class="grid-page">
-    <div class="debug-shell">
-      <div class="debug-header">
+  <body class="bg-light">
+    <main class="container-fluid py-4">
+      <div class="d-flex flex-wrap align-items-start justify-content-between gap-3 mb-3">
         <div>
-          <p class="grid-kicker">Diagnostics</p>
-          <h2>Live Debug Log</h2>
+          <p class="text-uppercase small text-secondary mb-1">Diagnostics</p>
+          <h1 class="h3">Live Debug Log</h1>
         </div>
-        <div class="page-link-row">
-          <a class="page-link" href="/">Back to Control Panel</a>
-          <a class="page-link" href="/grid">Open Navigation Grid</a>
-          <button id="pauseButton" class="page-link page-action" type="button">Pause</button>
+        <div class="d-flex flex-wrap gap-2">
+          <a class="btn btn-outline-primary" href="/">Control Panel</a>
+          <button id="pauseButton" class="btn btn-secondary" type="button">Pause</button>
         </div>
       </div>
 
-      <div class="debug-filters">
-        <div class="filter-card">
-          <label for="sourceFilter">Source</label>
-          <select id="sourceFilter">
+      <div class="row g-3 mb-3">
+        <div class="col-md-6 col-xl-3">
+          <label class="form-label" for="sourceFilter">Source</label>
+          <select id="sourceFilter" class="form-select">
             <option value="all">All sources</option>
             {% for source in sources %}
             <option value="{{ source.value }}">{{ source.label }}</option>
             {% endfor %}
           </select>
         </div>
-        <div class="filter-card">
-          <label for="levelFilter">Level</label>
-          <select id="levelFilter">
+        <div class="col-md-6 col-xl-3">
+          <label class="form-label" for="levelFilter">Level</label>
+          <select id="levelFilter" class="form-select">
             <option value="all">All levels</option>
             <option value="debug">Debug</option>
             <option value="info">Info</option>
@@ -43,22 +42,19 @@
             <option value="critical">Critical</option>
           </select>
         </div>
-        <div class="filter-card filter-keywords-card">
-          <label for="keywordFilter">Keywords</label>
-          <input id="keywordFilter" type="text" placeholder="Search message text, source, guid, or timestamp">
+        <div class="col-md-6 col-xl-3">
+          <label class="form-label" for="keywordFilter">Keywords</label>
+          <input id="keywordFilter" class="form-control" type="text" placeholder="Search log text">
         </div>
-        <div class="filter-card filter-toggle-card">
-          <label for="guidToggle">Show GUID</label>
-          <label class="toggle-row filter-toggle-row" for="guidToggle">
-            <input id="guidToggle" type="checkbox">
-            <span>Visible</span>
-          </label>
+        <div class="col-md-6 col-xl-3">
+          <label class="form-label" for="guidToggle">Show GUID</label>
+          <div class="form-check form-switch"><input id="guidToggle" class="form-check-input" type="checkbox"><label class="form-check-label" for="guidToggle">Visible</label></div>
         </div>
       </div>
 
-      <div class="status-box log-panel">
-        <div class="log-table-wrap">
-          <table class="log-table">
+      <div class="card">
+        <div class="table-responsive">
+          <table class="table table-hover table-striped table-sm mb-0">
             <thead>
               <tr>
                 <th class="log-ts">Time</th>
@@ -162,7 +158,14 @@
       }
 
       function levelClass(level) {
-        return `level-${level || "info"}`;
+        const classes = {
+          debug: "text-primary",
+          info: "text-info",
+          warning: "text-warning",
+          error: "text-danger",
+          critical: "text-danger fw-bold",
+        };
+        return classes[level] || "text-info";
       }
 
       function renderLogs() {
@@ -223,7 +226,7 @@
 
         guidToggle.addEventListener("change", () => {
           document.querySelectorAll(".hidden-guid").forEach((cell) => {
-            cell.style.display = guidToggle.checked ? "table-cell" : "none";
+            cell.classList.toggle("d-none", !guidToggle.checked);
           });
         });
 
@@ -239,9 +242,7 @@
 
       wireFilterInputs();
       guidToggle.checked = false;
-      document.querySelectorAll(".hidden-guid").forEach((cell) => {
-        cell.style.display = "none";
-      });
+      document.querySelectorAll(".hidden-guid").forEach((cell) => cell.classList.add("d-none"));
       refreshLogs();
       refreshState.timerId = setInterval(refreshLogs, 1500);
     </script>

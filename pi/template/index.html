@@ -1,126 +1,105 @@
 <!doctype html>
-<html>
+<html lang="en">
 
   <head>
-    <!--  o R o v e r  Object Recognition and Versatile Exploration Robot
-       License      MIT License, Copyright (C) 2026 C v Kruijsdijk & P. Zengers
-       Description  oRover web interface for controlling the vehicle and monitoring status
-    -->
-       
     <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>oRover Vehicle Control</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="shortcut icon" href="{{ url_for('static', filename='favicon.ico') }}">
   </head>
 
   <body>
-    <h2>Vehicle Control Panel</h2>
 
-    <div class="page-link-row">
-      <a class="page-link" href="/grid">Open Navigation Grid</a>
-      <a class="page-link" href="/debug">Open Debug Log</a>
+    <div class="row">
+      <h1 class="h1">oRover Control Panel</h1>
     </div>
 
-    <div class="controls">
-      <button id="fwdBtn" data-action="forward">Forward</button>
-      <button id="backBtn" data-action="back">Back</button>
-      <button id="leftBtn" data-action="left">Left</button>
-      <button id="rightBtn" data-action="right">Right</button>
-    </div>
+    <div class="row">
+      <div class="col"> <!-- Lef side of screen -->
 
-    <div class="status-grid">
-      <div class="status-box">
-        <div class="label">Left speed</div>
-        <div id="leftSpeed" class="value">--</div>
+        <div class="card mb-4">
+          <div class="card-body">
+            <div class="d-flex flex-wrap gap-2 mb-3">
+              <button id="fwdBtn" class="btn btn-primary" data-action="forward">Forward</button>
+              <button id="backBtn" class="btn btn-primary" data-action="back">Back</button>
+              <button id="leftBtn" class="btn btn-secondary" data-action="left">Left</button>
+              <button id="rightBtn" class="btn btn-secondary" data-action="right">Right</button>
+            </div>
+            <button id="shutdownBtn" class="btn btn-danger" type="button">Shutdown</button>
+            <p id="shutdownStatus" class="small text-danger mt-2 mb-0" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">Left speed</div><div id="leftSpeed" class="fs-5 fw-semibold">--</div></div></div></div>
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">Right speed</div><div id="rightSpeed" class="fs-5 fw-semibold">--</div></div></div></div>
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">Angle (&deg;)</div><div id="angle" class="fs-5 fw-semibold">--</div></div></div></div>
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">Voltage (V)</div><div id="voltage" class="fs-5 fw-semibold">--</div></div></div></div>
+          <!--div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">UGV r</div><div id="imuR" class="fs-5 fw-semibold">--</div></div></div></div>
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">UGV p</div><div id="imuP" class="fs-5 fw-semibold">--</div></div></div></div>
+          <div class="col"><div class="card text-center"><div class="card-body"><div class="text-secondary small">UGV y</div><div id="imuY" class="fs-5 fw-semibold">--</div></div></div></div-->
+        </div>
+
+        <div class="card mb-4">
+          <div class="card-header"><h2 class="h5 mb-0">Input route</h2></div>
+          <div class="card-body">
+            <div class="row g-2 mb-3">
+              <div class="col-md"><input id="afstandInput" class="form-control" type="number" placeholder="Distance"></div>
+              <div class="col-md"><input id="hoekInput" class="form-control" type="number" placeholder="Angle (&deg;)"></div>
+              <div class="col-auto"><button class="btn btn-success" type="button" onclick="addStep()">Add step</button></div>
+            </div>
+            <ul id="routeList" class="list-group mb-3"></ul>
+            <button class="btn btn-outline-primary" type="button" onclick="readRoute()">Read route</button>
+            <button class="btn btn-outline-success" type="button" onclick="saveRoute()">Save route</button>
+          </div>
+        </div>
+
+        <div class="modal" id="routePickerOverlay" tabindex="-1" aria-hidden="true">
+          <div class="modal-dialog">
+            <div class="modal-content">
+              <div class="modal-header"><h2 class="modal-title fs-5">Select route file</h2></div>
+              <div class="modal-body"><ul id="routeFileList" class="list-group"></ul></div>
+              <div class="modal-footer"><button class="btn btn-secondary" type="button" onclick="closeRoutePicker()">Cancel</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card mb-4">
+          <div class="card-header"><h2 class="h5 mb-0">System Information</h2></div>
+          <div class="card-body">
+            <div class="row row-cols-1 row-cols-md-2 row-cols-xl-4 g-3">
+              <div class="col"><div class="card h-100"><div class="card-body"><div class="text-secondary small mb-2">Heartbeat</div><div class="table-responsive"><table id="heartbeat-table" class="table table-sm mb-0"><thead><tr><th>Script</th><th>Last seen</th></tr></thead><tbody id="heartbeat"></tbody></table></div></div></div></div>
+            </div>
+          </div>
+        </div>
+
       </div>
-      <div class="status-box">
-        <div class="label">Right speed</div>
-        <div id="rightSpeed" class="value">--</div>
+      <div class="col"> <!-- right side of screen -->
+        <div class="card mb-4">
+          <div class="card-header"><h2 class="h5 mb-3">Live Navigation Grid</h2></div>
+          <div class="card-body">
+            <button id="resetGridBtn" class="btn btn-outline-danger mb-2" type="button">Reset navigation</button>
+            <p id="resetGridStatus" class="small" role="status" aria-live="polite"></p>
+            <canvas id="gridCanvas" class="d-block w-100 border rounded" width="720" height="720" aria-label="Live navigation grid"></canvas>
+            <div class="row g-2 mt-1">
+              <div class="col-md-6">
+                <div class="border rounded p-2">
+                  <div class="small text-uppercase text-secondary">Grid</div>
+                  <div id="gridInfo" class="fw-semibold">No grid data yet.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </div>
-      <div class="status-box">
-        <div class="label">Angle (°)</div>
-        <div id="angle" class="value">--</div>
-      </div>
-      <div class="status-box">
-        <div class="label">Voltage (V)</div>
-        <div id="voltage" class="value">--</div>
-      </div>
-    </div>
+    </div> <!-- end of row -->
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>const HB_INTERVAL_MS = {{ heartbeat_interval }} * 1000;</script>
+    <script src="{{ url_for('static', filename='js/orover.js') }}"></script>
   
-    <div class="status-box" style="margin-top:24px;">
-      <h3>Input route</h3>
-
-      <div style="display:flex; gap:10px; margin-bottom:10px;">
-        <input id="afstandInput" type="number" placeholder="Distance" />
-        <input id="hoekInput" type="number" placeholder="angle (°)" />
-        <button onclick="addStep()">➕ Add</button>
-      </div>
-
-      <ul id="routeList"></ul>
-
-      <button onclick="readRoute()">� Read route</button>
-      <button onclick="saveRoute()">💾 Save route</button>
-    </div>
-
-    <!-- File picker modal for Read route -->
-    <div id="routePickerOverlay" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.45); z-index:1000; align-items:center; justify-content:center;">
-      <div style="background:#fff; border-radius:8px; padding:24px; min-width:300px; max-width:90%; box-shadow:0 4px 24px rgba(0,0,0,0.25);">
-        <h3 style="margin-top:0;">Select route file</h3>
-        <ul id="routeFileList" style="list-style:none; padding:0; margin:0 0 16px 0; max-height:240px; overflow-y:auto; border:1px solid #ddd; border-radius:4px;"></ul>
-        <div style="display:flex; gap:8px; justify-content:flex-end;">
-          <button onclick="closeRoutePicker()">Cancel</button>
-        </div>
-      </div>
-    </div>
-
-    <div class="system-info" style="margin-top:24px;">
-      <h3>System Information</h3>
-
-      <div class="status-grid">
-
-        <div class="status-box">
-          <div class="label">Heartbeat</div>
-          <table id="heartbeat-table" style="width:100%; border-collapse:collapse;">
-            <thead>
-              <tr><th style="text-align:left;">Script</th><th style="text-align:left;">Last seen</th></tr>
-            </thead>
-            <tbody id="heartbeat"></tbody>
-          </table>
-        </div>
-
-        <div class="status-box">
-          <div class="label">IMU heading</div>
-          <div id="imuHeading" class="value">--</div>
-        </div>
-
-        <div class="status-box">
-          <div class="label">IMU pitch</div>
-          <div id="imuPitch" class="value">--</div>
-        </div>
-
-        <div class="status-box">
-          <div class="label">IMU roll</div>
-          <div id="imuRoll" class="value">--</div>
-        </div>
-
-      </div>
-
-      <ul id="routeList"></ul>
-    </div>
-
-    <section class="navigation-grid-section">
-      <h3>Live Navigation Grid</h3>
-      <iframe
-        class="navigation-grid-frame"
-        src="/grid?embedded=1"
-        title="Live navigation grid"
-        loading="lazy"></iframe>
-    </section>
-</body>
-<script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-<script>
-  const HB_INTERVAL_MS = {{ heartbeat_interval }} * 1000;
-</script>
-<script src="../static/js/orover.js"></script>
-</body>
+  </body>
 </html>

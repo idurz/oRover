@@ -1,0 +1,5 @@
+# left_speed right_speed seconds
+0.3 0.3 3     # straight
+0.2 -0.2 1.5  # turn in place
+0.3 0.3 3
+0 0 1         # stand still

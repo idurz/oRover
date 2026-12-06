@@ -17,6 +17,9 @@ from base_process import baseprocess
 
 
 class base(baseprocess):
+    def __init__(self):
+        super().__init__(heartbeat_enabled=False)
+
     def create_pub_socket(self, ctx):
         return None # No pub socket needed for logserver, we only receive logs via the socket handler
     

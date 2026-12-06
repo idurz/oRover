@@ -6,15 +6,19 @@
                   object recognition, versatile exploration, and navigation state.
 """
 
-import math
-import time
 import threading
 import oroverlib as orover
 from base_process import baseprocess
-from navigation_grid import encode_grid
+import time
+import base64
+from math import cos, isfinite, pi, radians, sin, degrees
 
-GRID_REFRESH_INTERVAL_S = 5.0
-
+CELL_UNKNOWN  = 0
+CELL_FREE     = 1
+CELL_BLOCKED  = 2
+CELL_PATH     = 3
+CELL_CURRENT  = 4
+CELL_GOAL     = 5
 
 # ---------------------------------------------------------------------------
 # Message handlers
@@ -27,11 +31,32 @@ class handler:
         like logging or sending new messages to the bus.
     """
 
+    def __check_required_fields_present_and_float(self, body, field_keys):
+        for key in field_keys:
+            if key not in body:
+                p.logger.error(f"Missing field {key} in message")
+                return False
+            try:
+                float(body[key])
+            except (ValueError, TypeError):
+                if body[key] == "null":
+                    p.logger.warning(f"Field {key} is null in message")
+                    return True
+                else:
+                    p.logger.error(f"Field {key} is not a valid float in message")
+                    return False
+        return True
+    
     def event_heartbeat(self, msg):
         global heartbeats
         if "me" in msg and "ts" in msg:
            heartbeats[msg["me"]] = msg["ts"]
            p.logger.debug(f"Stored heartbeat from {msg['me']}")
+
+    def cmd_reset(self, msg):
+        body = msg.get("body")
+        if isinstance(body, dict) and body.get("target") == "navigation":
+            reset_navigation()
 
 
     def event_object_detected(self, message):
@@ -44,33 +69,60 @@ class handler:
         if d < 0:
             p.logger.warning(f"Discarded for sensor {sensor}: distance {d} is negative")
             return
-        update_grid_with_obstacle(sensor, d)
+        #nav.update_grid_with_obstacle(
+        #    p.nav_state,
+        #    sensor,
+        #    d,
+        #    p.config.getfloat("boss", "max_obstacle_range_m", fallback=3.5),
+        #)
 
 
     def state_motion(self, message):
-        body = message.get("body", {})
-        try:
-            heading = _as_float(body.get("heading"))
-            roll = _as_float(body.get("roll"))
-            left_speed = _as_float(body.get("left_speed"))
-            right_speed = _as_float(body.get("right_speed"))
-            pitch = _as_float(body.get("pitch"))
-            ts = message.get("ts")
-            if ts is not None:
-                p.nav_state["last_update_ts"] = ts
-
-        except ValueError:
-            p.logger.warning(f"Discarded motion message with invalid numeric values: {body}")
-            return True
-        p.logger.info(f"Received motion update: heading={heading} roll={roll} pitch={pitch} left_speed={left_speed} right_speed={right_speed}") 
-        # Update pose based on motion data. 
-        update_pose_from_motion(heading, left_speed, right_speed)
+        # NOT IMPLEMENTED
+        # Handle motion state updates from the UGV. Based on request to UGV T=126 and Response T=1002 messages.
+        #body = message.get("body", {})
+        #field_keys = ("r",  # "r": roll angle (side-to-side tilt)
+        #              "p",  # "p": pitch angle (front-to-back tilt)
+        #              "y",  # "y": yaw angle (rotation around vertical axis)
+        #              "ax",  # "ax": acceleration in x-axis
+        #              "ay",  # "ay": acceleration in y-axis
+        #              "az",  # "az": acceleration in z-axis
+        #              "gx",  # "gx": gyroscope x-axis
+        #              "gy",  # "gy": gyroscope y-axis
+        #              "gz",  # "gz": gyroscope z-axis
+        #              "mx",  # "mx": magnetometer x-axis
+        #              "my",  # "my": magnetometer y-axis
+        #              "mz",  # "mz": magnetometer z-axis    
+        #             "temp")  # "temp": temperature
+        #if not self.__check_required_fields_present_and_float(body, field_keys):
+        #    return False
+        p.logger.debug("Received UGV motion fields: %s. NO ACTION TAKEN on this message")
         return True
+
+
+    def state_base_feedback(self, message):
+        # Handle base feedback updates from the UGV. Based on request to UGV T=130 and Response T=1001 messages.
+        body = message.get("body", {})
+
+        field_keys = ("L",  # "L": left motor speed
+                      "R",  # "R": right motor speed
+                      "r",  # "r": roll angle (side-to-side tilt)
+                      "p",  # "p": pitch angle (front-to-back tilt)
+                      "y")  # "y": yaw angle (rotation around vertical axis)
+        if not self.__check_required_fields_present_and_float(body, field_keys):
+            p.logger.warning("Missing required base feedback fields: %s", body)
+            return False
+
+        # We have a left speed and a right speed, together with a timestamp, we can update the navigation grid accordingly.
+        with p.nav_state_lock:
+            return update_navivation_state(p.nav_state,
+                                           _as_float(body.get("L")),
+                                           _as_float(body.get("R")))
 
 
     def state_battery(self, message):
         body = message.get("body", {})
-        voltage = _as_float(body.get("voltage"))
+        voltage = _as_float(body.get("v", body.get("voltage")))
         if voltage is None:
             return True
 
@@ -110,10 +162,6 @@ class base(baseprocess):
     pass
 
 
-# ---------------------------------------------------------------------------
-# Navigation helper functions 
-# ---------------------------------------------------------------------------
-
 def _as_float(value):
     try:
         return float(value)
@@ -121,151 +169,113 @@ def _as_float(value):
         return None
 
 
-def update_pose_from_motion(heading, left_speed, right_speed):
+def set_cell(x, y, value):
+    grid_size = p.nav_state["grid"]["size"]
+    if not (0 <= x < grid_size and 0 <= y < grid_size):
+        return
+    index = y * grid_size + x
+    byte_index = index // 2
+    shift = (index % 2) * 4
+    occupancy = p.nav_state["occupancy"]
+    occupancy[byte_index] &= ~(0b1111 << shift)
+    occupancy[byte_index] |= (value & 0b1111) << shift
+
+
+def get_cell(x, y):
+    grid_size = p.nav_state["grid"]["size"]
+    if not (0 <= x < grid_size and 0 <= y < grid_size):
+        return CELL_UNKNOWN
+    index = y * grid_size + x
+    byte_index = index // 2
+    shift = (index % 2) * 4
+    return (p.nav_state["occupancy"][byte_index] >> shift) & 0b1111
+
+
+def reset_navigation():
+    with p.nav_state_lock:
+        nav_state = p.nav_state
+        nav_state["occupancy"][:] = bytes(len(nav_state["occupancy"]))
+        nav_state["pose"].update(x_m=0.0, y_m=0.0, heading_deg=0.0, last_update_ts=time.time())
+        origin = nav_state["grid"]["size"] // 2
+        set_cell(origin, origin, CELL_CURRENT)
+
+
+def update_navivation_state(nav_state, left_speed, right_speed):
+    # update navigation pose based on current motion and time difference
     now = time.time()
-    dt = max(0.0, now - p.nav_state["kinematics"]["last_time"])
-    p.nav_state["kinematics"]["last_time"] = now
-    if heading is not None:
-        p.nav_state["pose"]["heading_deg"] = heading
-    if left_speed is None or right_speed is None:
-        return
-    v = 0.5 * (left_speed + right_speed)
-    theta = math.radians(p.nav_state["pose"].get("heading_deg", 0.0) or 0.0)
-    p.nav_state["pose"]["x_m"] += v * dt * math.cos(theta)
-    p.nav_state["pose"]["y_m"] += v * dt * math.sin(theta)
+    timedif = max(0.0, now - nav_state["pose"]["last_update_ts"])
+    nav_state["pose"]["last_update_ts"] = now
+        
+    velocity = 0.5 * (left_speed + right_speed)
+    theta = radians(nav_state["pose"].get("heading_deg", 0.0) or 0.0)
+    angular_velocity = (right_speed - left_speed) / nav_state["wheel_separation_m"]   
+    delta_theta = angular_velocity * timedif
+    
+    theta_mid = theta + delta_theta / 2
+    current_x = nav_state["pose"]["x_m"]
+    current_y = nav_state["pose"]["y_m"]
+    new_x = current_x + velocity * timedif * cos(theta_mid)
+    new_y = current_y + velocity * timedif * sin(theta_mid)
+    new_heading = (degrees(theta + delta_theta)) % 360
+    
+    cellsize = nav_state["grid"]["cellsize"]
+    if not isfinite(cellsize) or cellsize <= 0:
+        p.logger.error("Invalid navigation grid cell size: %s", cellsize)
+        return False
+
+    # create path the robot has traveled on the occupancy grid    
+    origin = nav_state["grid"]["size"] // 2
+    x = round(origin + current_x / cellsize)
+    y = round(origin + current_y / cellsize)
+    end_x = round(origin + new_x / cellsize)
+    end_y = round(origin + new_y / cellsize)
+
+    dx = abs(end_x - x)
+    dy = abs(end_y - y)
+    step_x = 1 if x < end_x else -1
+    step_y = 1 if y < end_y else -1
+    error = dx - dy
+
+    while True:
+        set_cell(x, y, CELL_PATH)
+        if x == end_x and y == end_y:
+            break
+        twice_error = 2 * error
+        if twice_error > -dy:
+            error -= dy
+            x += step_x
+        if twice_error < dx:
+            error += dx
+            y += step_y
+
+    set_cell(end_x, end_y, CELL_CURRENT)
+    nav_state["pose"]["x_m"] = new_x
+    nav_state["pose"]["y_m"] = new_y
+    nav_state["pose"]["heading_deg"] = new_heading
+    return True
 
 
-def sensor_to_angle_rad(sensor_name):
-    if "left" in sensor_name:
-        return math.pi / 2.0
-    if "right" in sensor_name:
-        return -math.pi / 2.0
-    if "rear" in sensor_name:
-        return math.pi
-    return 0.0
-
-
-def _world_to_grid(x_m, y_m):
-    origin = p.nav_state["grid"]["origin_cell"]
-    res = p.nav_state["grid"]["resolution_m"]
-    gx = int(round(origin + (x_m / res)))
-    gy = int(round(origin + (y_m / res)))
-    return gx, gy
-
-
-def _mark_cell(gx, gy, value):
-    size = p.nav_state["grid"]["size"]
-    if 0 <= gx < size and 0 <= gy < size:
-        p.nav_state["grid"]["cells"][gy][gx] = value
-
-
-def update_grid_with_obstacle(src, distance_cm):
-    # Obstacle detected by sensor at given distance. Update the occupancy grid with the obstacle position.
-    d_cm = _as_float(distance_cm)
-    if d_cm is None or d_cm <= 0:
-        return
-
-    d_m = d_cm / 100.0 # Convert cm to m
-    if d_m > p.config.getfloat("boss", "max_obstacle_range_m", fallback=3.5):
-        return
-
-    sensor_name = p.enum_to_name(src) or ""
-    heading_deg = p.nav_state["pose"].get("heading_deg", 0.0) or 0.0
-    theta = math.radians(heading_deg) + sensor_to_angle_rad(sensor_name.lower())
-
-    x0 = p.nav_state["pose"]["x_m"]
-    y0 = p.nav_state["pose"]["y_m"] 
-    x1 = x0 + d_m * math.cos(theta)
-    y1 = y0 + d_m * math.sin(theta)
-
-    gx0, gy0 = _world_to_grid(x0, y0)
-    gx1, gy1 = _world_to_grid(x1, y1)
-
-    _mark_cell(gx0, gy0, 0.25)
-    _mark_cell(gx1, gy1, 1.0)
-
-
-def _grid_preview(cells, max_size=21):
-    size = len(cells)
-    if size <= max_size:
-        return cells
-    start = (size - max_size) // 2
-    end = start + max_size
-    return [row[start:end] for row in cells[start:end]]
-
-
-def _build_snapshot_payload():
-    pose = p.nav_state["pose"]
-    motion = p.nav_state.get("motion", {})
-    obstacles = p.nav_state.get("obstacles", {})
-
-    return {
-        "pose": {
-            "x_m": round(pose["x_m"], 3),
-            "y_m": round(pose["y_m"], 3),
-            "heading_deg": round(float(pose.get("heading_deg", 0.0) or 0.0), 2),
-        },
-        "speed": {
-            "left_mps": motion.get("left_speed"),
-            "right_mps": motion.get("right_speed"),
-        },
-        "obstacle_count": len(obstacles),
-        "ts": p.nav_state.get("last_update_ts"),
-    }
-
-
-def _build_grid_payload():
-    grid = p.nav_state["grid"]
-    preview = _grid_preview(grid["cells"], max_size=grid["preview_size"])
-    origin_cell = grid["origin_cell"] - max(0, (grid["size"] - grid["preview_size"]) // 2)
-    return encode_grid(preview, grid["resolution_m"], origin_cell)
-
-
-def publish_pose_loop(interval_s):
-    last_grid_payload = None
-    last_grid_publish = 0.0
-    while p.running:
-        time.sleep(interval_s)
-        p.nav_state_lock.acquire()
-        try:
-            pose_payload = _build_snapshot_payload()
-            grid_payload = _build_grid_payload()
-        finally:
-            p.nav_state_lock.release()
-        p.send_event(src=orover.origin.orover_boss,reason=orover.state.pose,body=pose_payload)
-
-        now = time.monotonic()
-        if grid_payload != last_grid_payload or now - last_grid_publish >= GRID_REFRESH_INTERVAL_S:
-            if p.send_event(
-                src=orover.origin.orover_boss,
-                reason=orover.state.navigation_grid,
-                body=grid_payload,
-            ):
-                last_grid_payload = grid_payload
-                last_grid_publish = now
-
-
-def snapshot_logger_loop(log_interval_s):
-    """Low-rate debug logger to verify navigation pipeline is alive."""
-    while p.running:
-        time.sleep(log_interval_s)
-        p.nav_state_lock.acquire()
-        try:
-            motion = p.nav_state.get("motion", {})
-            obstacles = p.nav_state.get("obstacles", {})
-            pose = p.nav_state.get("pose", {})
-            p.logger.debug(
-                "navigation snapshot: x=%.2f y=%.2f heading=%s L=%s R=%s batt=%sV obstacles=%d",
-                float(pose.get("x_m", 0.0) or 0.0),
-                float(pose.get("y_m", 0.0) or 0.0),
-                motion.get("heading"),
-                motion.get("left_speed"),
-                motion.get("right_speed"),
-                p.nav_state.get("battery_voltage"),
-                len(obstacles),
-            )
-        finally:
-            p.nav_state_lock.release()
+def publish_grid_loop(process, publish_interval):
+    # when grid_publish_interval > 0, start this loop in a background thread
+    # publish the grid each interval_seven if it hasn't changed
+    while process.running:
+        time.sleep(publish_interval)
+        with process.nav_state_lock:
+            grid_size = process.nav_state["grid"]["size"]
+            map_data = {
+                        "width": grid_size,
+                        "height": grid_size,
+                        "occupancy": base64.b64encode(process.nav_state["occupancy"]).decode("ascii"),
+                        "bits_per_cell": 4,
+                        "resolution_m": process.nav_state["grid"]["cellsize"],
+                        "origin_cell": grid_size // 2,
+                        "heading_deg": process.nav_state["pose"]["heading_deg"],
+                       }
+        process.send_event(
+                           src=orover.origin.orover_boss,
+                           reason=orover.state.navigation_grid,
+                           body=map_data,
+                          )
 
 
 #### Main execution starts here ####
@@ -274,47 +284,42 @@ if __name__ == "__main__":
     h = handler()
     p = base(handler=h)
 
-    # Initialise navigation state (merged from navigation.py)
+    # Initialize navigation state lock and state
+    grid_size = p.config.getint("boss", "grid_size", fallback=40)
+    grid_cellsize = p.config.getfloat("boss", "grid_resolution_m", fallback=0.1)
+    publish_interval = p.config.getfloat("boss", "grid_publish_interval", fallback=0.5)
+    # Wheel separation for kinematics calculations
+    wheel_separation_m = p.config.getfloat("boss", "wheel_separation_m", fallback=0.3)    
+    if wheel_separation_m <= 0:
+        p.logger.error("Invalid wheel separation: %.2f", wheel_separation_m)
+        wheel_separation_m = 0.3  # fallback to default value
+
+    p.nav_state = {"pose": {"x_m": 0.0,
+                            "y_m": 0.0,
+                            "heading_deg": 0.0,
+                            "last_update_ts": time.time()
+                           },
+                    "grid": {"size": grid_size,
+                             "cellsize": grid_cellsize,
+                             "publish_interval": publish_interval
+                            },
+                    "occupancy": bytearray((grid_size * grid_size + 1) // 2),
+                    "wheel_separation_m": wheel_separation_m
+                   }
     p.nav_state_lock = threading.Lock()
-    p.nav_state = {
-        "motion": {},
-        "obstacles": {},
-        "pose": {
-            "x_m": 0.0,
-            "y_m": 0.0,
-            "heading_deg": 0.0,
-        },
-        "kinematics": {
-            "last_time": time.time(),
-        },
-        "grid": {
-            "size": p.config.getint("boss", "grid_size", fallback=81),
-            "resolution_m": p.config.getfloat("boss", "grid_resolution_m", fallback=0.10),
-            "max_obstacle_range_m": p.config.getfloat("boss", "max_obstacle_range_m", fallback=3.5),
-            "preview_size": p.config.getint("boss", "grid_preview_size", fallback=21),
-            "origin_cell": 0,
-            "cells": [],
-        },
-        "last_update_ts": None,
-    }
-    p.nav_state["grid"]["origin_cell"] = p.nav_state["grid"]["size"] // 2
-    p.nav_state["grid"]["cells"] = [
-        [0.0 for _ in range(p.nav_state["grid"]["size"])]
-        for _ in range(p.nav_state["grid"]["size"])
-    ]
+    set_cell(grid_size // 2, grid_size // 2, CELL_CURRENT)
 
-    log_interval = p.config.getfloat("boss", "snapshot_log_interval", fallback=5.0)
-    if log_interval > 0:
-        threading.Thread(target=snapshot_logger_loop, args=(log_interval,), daemon=True).start()
-
-    publish_interval = p.config.getfloat("boss", "pose_publish_interval", fallback=0.5)
+    # Start background task for pose publishing
+   
     if publish_interval > 0:
-        threading.Thread(target=publish_pose_loop, args=(publish_interval,), daemon=True).start()
+        threading.Thread(target=publish_grid_loop,
+                         args=(p, publish_interval),
+                         daemon=True).start()
 
     # Battery protection state
     p.battery_low_voltage = p.config.getfloat("boss", "battery_low_voltage", fallback=3.5)
     p.battery_shutdown_voltage = p.config.getfloat("boss", "battery_shutdown_voltage", fallback=3.2)
     p.battery_low_warned = False
     p.battery_shutdown_sent = False
-
+    
     p.run()

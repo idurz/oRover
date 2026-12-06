@@ -23,6 +23,7 @@ class handler:
     """
     def __init__(self):
         self.ismoving = False # Checks if robot is currently moving, to prevent sending multiple movement commands at the same time. 
+
     
     def _route_check(self, route):
         # Check if route is valid, meaning it is a list of segments with valid distance and angle parameters. 
@@ -118,7 +119,7 @@ class handler:
 
         route = body.get("route") or []
         if not isinstance(route, list) or not route:
-            b.logger.warning(f"cmd_moveRoute ignored: route {route_id} has invalid or empty route in message {message.get('id')}")
+            b.logger.warning(f"cmd_moveRoute ignored: route {route_id} has invalid or empty route")
             return False
         if not self._route_check(route):
             b.logger.warning(f"cmd_moveRoute ignored: route {route_id} contains invalid steps in message {message.get('id')}")
@@ -147,29 +148,29 @@ class handler:
 
     def cmd_getParam(self,message):
         # Retrieve IMU Data {"T":126} Used to obtain IMU information, including heading angle, geomagnetic field, acceleration, attitude, temperature, etc.
-        b.logger.debug(f"cmd_getParam -> {message}")
+        b.logger.debug("cmd_getParam received")
         s = json.dumps({"T":"126"})
-        ugv.write_serial(message['id'],s)
+        ugv.write_serial(s)
 
     def cmd_setParam(self,message):
         # Retrieve IMU Data
-        b.logger.debug(f"cmd_setParam -> {message}")
+        b.logger.debug("cmd_setParam received")
         s = json.dumps({"T":3,"lineNum":2,"Text":"Rudi"})
-        ugv.write_serial(message['id'],s)
+        ugv.write_serial(s)
 
     def cmd_set_motor_speed(self, message):
         # Handle motor speed command
-        b.logger.debug(f"cmd_set_motor_speed -> {message}") #{"T":1,"L":,"R":}
         body = message.get('body', {})
+        b.logger.debug("cmd_set_motor_speed body=%s", body)
         if not "left_speed" in body or not "right_speed" in body:
-            b.logger.warning(f"Message {message['id']} received without left_speed or right_speed parameter in body")
+            b.logger.warning("cmd_set_motor_speed received without left_speed or right_speed")
             return False
         # body={"left_speed": left_speed, "right_speed": right_speed})
         s = json.dumps({"T":1,"L":body.get("left_speed"),"R":body.get("right_speed")})
         # set this speed as default for move and moveTo commands, until another speed command is received
         # ugv.linear_speed = body.get("left_speed")
         # ugv.angular_speed = body.get("right_speed")
-        ugv.write_serial(message['id'],s)
+        ugv.write_serial(s)
 
     def cmd_stop(self, message): # CvK Stop if threading is activated to stop
         b.logger.info("Stop command received")
@@ -196,43 +197,38 @@ class ugv:
         extract relevant information, and send new messages to the bus based on the content of the serial data. 
     """
     def __init__(self):
+        b.logger.debug("Initializing UGV handler")
         self.linear_speed = b.config.getfloat("ugv", "linear_speed", fallback=0.5) # Default linear speed in m/s
         self.angular_speed = b.config.getfloat("ugv", "angular_speed", fallback=90.0) # Default angular speed in degrees/s
         self.cmd_period = b.config.getfloat("ugv", "cmd_period", fallback=0.1) # Default command period in seconds
         self._stop_event = threading.Event()  # CvK Stop event in case of f.e. object_detected
-        self.ugv_updates_interval = b.config.getint("ugv", "ugv_updates_interval", fallback=1) 
-        self.ugv_updates_enabled = b.config.getboolean("ugv", "ugv_updates_enabled", fallback=False)    
+        self.ugv_updates_interval = b.config.getint("ugv", "ugv_updates_interval", fallback=1234) 
+        b.logger.debug(f"ugv_updates_interval: {self.ugv_updates_interval}")
         self._serial_rx_buffer = ""
         self.serial_port = None
         self.voltage = 12.0 # Dummy voltage value until we receive real data from the UGV firmware, to prevent None values in the UI and logs before the first battery message is received.
+        self.low_voltage = b.config.getfloat("boss", "battery_low_voltage", fallback=3.5)
+        self.shutdown_voltage = b.config.getfloat("boss", "battery_shutdown_voltage", fallback=3.2)
 
         # Stores the current route to follow for moveTo commands, which can be used to implement obstacle avoidance or dynamic path replanning in the future.
         self.routetogo = None 
 
-        if self.ugv_updates_interval > 0:
-            # Request regular updates from the UGV firmware, which can be used to implement a watchdog or periodic status updates in the future.
-            b.logger.debug(f"Requesting regular updates from UGV firmware every {self.ugv_updates_interval} seconds")
-            self.update_thread = threading.Thread(target=self._update_loop, daemon=True)
-            self.update_thread.start() 
-
-        # ESP feedback type map from firmware json_cmd.h.
-        self._serial_type_name = {
-            1001: "base_feedback",
-            1002: "imu_feedback",
-            1003: "esp_now_recv",
-            1004: "esp_now_send_status",
-            1005: "servo_bus_status",
-            1051: "roarm_feedback",
-            139: "speed_rate_feedback",
-        }
+ 
 
     def _update_loop(self):
-        # Heartbeat update loop, sending an update event at the configured interval
+        # Heartbeat update loop, sending an update event request at the configured interval
         time.sleep(10) # Initial delay before starting updates, to allow system to initialize and open serial port
+
+        b.logger.debug(f"Starting update loop with interval {self.ugv_updates_interval} and enabled value {self.ugv_updates_enabled}")
+        # Initialize the next update type to first one in ugv_updates_enabled and when index larger then count start over
+        self._update_index = 0
+        self._next_update_type = self.ugv_updates_enabled[self._update_index]
         while b.running:
             if self.ugv_updates_enabled:
-                serialmsg = json.dumps({"T":"130"})
-                self.write_serial("update_loop",serialmsg)   
+                serialmsg = json.dumps({"T":str(self._next_update_type)})
+                self.write_serial(serialmsg, source="update_loop")
+                self._update_index = (self._update_index + 1) % len(self.ugv_updates_enabled)
+                self._next_update_type = self.ugv_updates_enabled[self._update_index]   
             time.sleep(self.ugv_updates_interval)
 
     def open_serial(self):
@@ -267,7 +263,7 @@ class ugv:
             self._handle_serial_line(line)
 
     def _handle_serial_line(self, line):
-        # Normalize each serial line into: typed_json / json_untyped / text.
+        # Routes ESP Serial.println output by JSON type and the T field.
         try:
             msg = json.loads(line)
         except json.JSONDecodeError:
@@ -280,13 +276,15 @@ class ugv:
 
         msg_type = msg.get("T")
         if isinstance(msg_type, int):
-            self._handle_typed_serial_message(msg_type, msg)
+            self._handle_typed_serial_message(msg_type, msg)  
             return
 
         b.logger.debug(f"serial_json_untyped_received -> {json.dumps(msg)}")
         self._handle_untyped_serial_message(msg)
 
     def _handle_untyped_serial_message(self, msg):
+        # ESP wifiStatusFeedback() in esp/include/wifi_ctrl.h emits untyped JSON.
+        # Other status payloads may use this path as well.
         channel = "serial_json_untyped"
         if any(k in msg for k in ("ip", "rssi", "wifi_mode_on_boot", "sta_ssid", "ap_ssid")):
             channel = "wifi_status"
@@ -302,128 +300,156 @@ class ugv:
             },
         )
 
+    def _handle_base_feedback(self, msg):
+        # ESP emitter: baseInfoFeedback() in esp/include/ugv_advance.h.
+        # json structure has following fields:
+        # ------------------------------------
+        # "L": left motor speed
+        # "R": right motor speed
+        # "r": icm_roll => roll angle (side-to-side tilt)
+        # "p": icm_pitch => pitch angle (front-to-back tilt)
+        # "y": icm_yaw => yaw angle (rotation around vertical axis)
+        # "temp": temp
+        # "v": loadVoltage
+        # for moduleType 1
+        #     "x": lastX
+        #     "y": lastY
+        #     "z": lastZ
+        #     "b": radB
+        #     "s": radS
+        #     "e": radE
+        #     "t": lastT
+        #     "torB": base Feedback
+        #     "torS": shoulder Feedback
+        #     "torE": elbow Feedback
+        #     "torH": gripper Feedback
+        # for moduleType 2
+        #     "pan":
+        #     "tilt":
+
+        raw_voltage = msg.get("v", self.voltage)
+        voltage = round(raw_voltage, 2) # round to 2 decimals to prevent flooding the logs and UI with small voltage changes
+    
+        if voltage != self.voltage:
+            self.voltage = voltage
+            b.logger.debug(f"Battery voltage updated to {self.voltage} V")
+            b.send_event(
+                src=orover.origin.sensor_imu,
+                reason=orover.state.battery,
+                body={"v": raw_voltage, "low": self.low_voltage, "shutdown": self.shutdown_voltage}
+            )
+
+        b.send_event(
+            src=orover.origin.sensor_imu,
+            reason=orover.state.base_feedback,
+            body={key: value for key, value in msg.items() if key != "T"},
+        )
+
+    def _handle_imu_feedback(self, msg):
+        # ESP emitter: getIMUData() in esp/include/IMU_ctrl.h.
+        # json structure has following fields:
+        # ------------------------------------
+        # "r": icm_roll => roll angle (side-to-side tilt)
+        # "p": icm_pitch => pitch angle (front-to-back tilt)
+        # "y": icm_yaw => yaw angle (rotation around vertical axis)
+        # "ax": accelerometer x-axis; mainly use bump detection; change in velocity along x-axis
+        # "ay": accelerometer y-axis
+        # "az": accelerometer z-axis
+        # "gx": gyroscope x-axis; measures angular velocity around x-axis; robot posistion related to floor
+        # "gy": gyroscope y-axis; 
+        # "gz": gyroscope z-axis; 
+        # "mx": magnetometer x-axis; measures magnetic field along x-axis related to earth's magnetic field
+        # "my": magnetometer y-axis; 
+        # "mz": magnetometer z-axis; 
+        # "temp": temperature
+        b.send_event(
+            src=orover.origin.sensor_imu,
+            reason=orover.state.motion,
+            body={key: value for key, value in msg.items() if key != "T"},
+        )
+
+    def _handle_esp_now_recv(self, msg):
+        # ESP emitter: OnDataRecv() in esp/include/esp_now_ctrl.h.
+        b.send_event(
+            src=orover.origin.orover_ugv,
+            reason=orover.state.sensor_status,
+            body={key: value for key, value in msg.items() if key != "T"}
+        )
+
+    def _handle_esp_now_send(self, msg):
+        # ESP emitter: OnDataSent() in esp/include/esp_now_ctrl.h.
+        b.send_event(
+            src=orover.origin.orover_ugv,
+            reason=orover.state.sensor_status,
+            body={
+                "channel": "esp_now_send",
+                "mac": msg.get("mac"),
+                "status": msg.get("status"),
+                "message": msg.get("megs"),
+            },
+        )
+
+    def _handle_servo_bus_status(self, msg):
+        # ESP emitters: getFeedback() in esp/include/RoArm-M2_module.h and
+        # getGimbalFeedback() in esp/include/gimbal_module.h.
+        return True 
+
+    def _handle_speed_rate_feedback(self, msg):
+        # ESP emitter: getSpdRate() in esp/include/movtion_module.h.
+        b.send_event(
+            src=orover.origin.orover_ugv,
+            reason=orover.state.actuator_speed,
+            body={key: value for key, value in msg.items() if key != "T"}
+        )
+
+    def _handle_roarm_feedback(self, msg):
+        # ESP emitter: RoArmM2_infoFeedback() in esp/include/RoArm-M2_module.h.
+        # The RoArm M2 feedback contains information about the arm's pose and status.
+        # id: servo ID
+        # status: servo status (true if active)
+        # pos: servo position
+        # speed: servo speed
+        # load: servo load
+        # voltage: servo voltage
+        # current: servo current
+        # temper: servo temperature
+        # mode: servo mode
+        return True 
+        
+    def _handle_cmd_speed_control(self, msg):
+        # ESP emitter: cmdSpeedControl() in esp/include/movtion_module.h.
+        # The command contains information about the desired speed control.
+        # cmd: 1
+        # L: left motor linear velocity (m/s)
+        # R: right motor linear velocity (m/s)
+        return True 
+
     def _handle_typed_serial_message(self, msg_type, msg):
-        msg_name = self._serial_type_name.get(msg_type, "unknown_typed_json")
-        b.logger.debug(f"serial_typed_received -> T={msg_type} ({msg_name}) payload={json.dumps(msg)}")
 
-        # Keep dispatch explicit so it is easy to map firmware changes.
-        if msg_type == 1001:
-            b.logger.debug("serial_dispatch -> base feedback - battery and motion status")
-            voltage = round(msg.get("v", self.voltage), 2)
-            # round to 2 decimals to prevent flooding the logs and UI with small voltage changes, 
-            # and only send an update if the voltage has changed significantly since the last update, 
-            # to reduce unnecessary events and updates in the UI.
-            if voltage != self.voltage:
-                self.voltage = voltage
-                b.logger.info(f"Battery voltage updated to {self.voltage} V")
-                b.send_event(
-                    src=orover.origin.sensor_battery,
-                    reason=orover.state.battery,
-                    body={"voltage": self.voltage},
-            )
-            b.send_event(
-                src=orover.origin.sensor_imu,
-                reason=orover.state.motion,
-                body={
-                    "heading": msg.get("r"),
-                    "roll": msg.get("y"),
-                    "left_speed": msg.get("L"),
-                    "right_speed": msg.get("R"),
-                    "pitch": msg.get("p"),
-                    "temperature": msg.get("temp"),
-                },
-            )
-        elif msg_type == 1002:
-            b.logger.debug("serial_dispatch -> imu feedback")
-            b.send_event(
-                src=orover.origin.sensor_imu,
-                reason=orover.state.motion,
-                body={
-                    "heading": msg.get("r"),
-                    "roll": msg.get("y"),
-                    "pitch": msg.get("p"),
-                    "ax": msg.get("ax"),
-                    "ay": msg.get("ay"),
-                    "az": msg.get("az"),
-                    "gx": msg.get("gx"),
-                    "gy": msg.get("gy"),
-                    "gz": msg.get("gz"),
-                    "mx": msg.get("mx"),
-                    "my": msg.get("my"),
-                    "mz": msg.get("mz"),
-                    "temperature": msg.get("temp"),
-                },
-            )
-        elif msg_type == 1003:
-            b.logger.debug("serial_dispatch -> esp-now receive")
-            b.send_event(
-                src=orover.origin.orover_ugv,
-                reason=orover.state.sensor_status,
-                body={
-                    "channel": "esp_now_recv",
-                    "mac": msg.get("mac"),
-                    "message": msg.get("megs"),
-                },
-            )
-        elif msg_type == 1004:
-            b.logger.debug("serial_dispatch -> esp-now send status")
-            b.send_event(
-                src=orover.origin.orover_ugv,
-                reason=orover.state.sensor_status,
-                body={
-                    "channel": "esp_now_send",
-                    "mac": msg.get("mac"),
-                    "status": msg.get("status"),
-                    "message": msg.get("megs"),
-                },
-            )
-        elif msg_type == 1005:
-            b.logger.debug("serial_dispatch -> servo bus status")
-            b.send_event(
-                src=orover.origin.orover_ugv,
-                reason=orover.state.sensor_status,
-                body={
-                    "channel": "servo_bus",
-                    "id": msg.get("id"),
-                    "status": msg.get("status"),
-                },
-            )
-        elif msg_type == 1051:
-            b.logger.debug("serial_dispatch -> roarm feedback")
-            b.send_event(
-                src=orover.origin.orover_ugv,
-                reason=orover.state.pose,
-                body={
-                    "x": msg.get("x"),
-                    "y": msg.get("y"),
-                    "z": msg.get("z"),
-                    "b": msg.get("b"),
-                    "s": msg.get("s"),
-                    "e": msg.get("e"),
-                    "t": msg.get("t"),
-                    "torB": msg.get("torB"),
-                    "torS": msg.get("torS"),
-                    "torE": msg.get("torE"),
-                    "torH": msg.get("torH"),
-                },
-            )
-        elif msg_type == 139:
-            b.logger.debug("serial_dispatch -> speed rate feedback")
-            b.send_event(
-                src=orover.origin.orover_ugv,
-                reason=orover.state.actuator_speed,
-                body={
-                    "left_rate": msg.get("L"),
-                    "right_rate": msg.get("R"),
-                },
-            )
+        # ESP feedback emitters are named in the corresponding handler comments above.
+        if   msg_type ==    1:  # cmd_speed_control
+            return self._handle_cmd_speed_control(msg)  
+        elif msg_type ==  139:  # speed_rate_feedback
+            return self._handle_speed_rate_feedback(msg)
+        elif msg_type == 1001:  # base_feedback
+            return self._handle_base_feedback(msg)
+        elif msg_type == 1002:  # imu_feedback
+            return self._handle_imu_feedback(msg)
+        elif msg_type == 1003:  # esp_now_recv
+            return self._handle_esp_now_recv(msg)
+        elif msg_type == 1004:  # esp_now_send_status
+            return self._handle_esp_now_send(msg)
+        elif msg_type == 1005:  # servo_bus_status
+            return self._handle_servo_bus_status(msg)
+        elif msg_type == 1051:  # roarm_feedback
+            return self._handle_roarm_feedback(msg)
         else:
-            b.logger.debug(f"serial_dispatch -> unknown typed message T={msg_type}")
+            b.logger.error(f"serial_dispatch -> received unknown typed message {msg})")
 
-    def write_serial(self,msgid,serialmsg):
+    def write_serial(self,serialmsg,source="command"):
         if self.serial_port and serialmsg:
             s = f"{serialmsg}\n"
-            b.logger.debug(f"{msgid} Writing to serial port: {s}")
+            b.logger.debug("%s Writing to serial port: %s", source, s)
             self.serial_port.write(s.encode())
 
     def _move_segment(self, left_speed = 0, right_speed = 0, distance=None, angle=None):
@@ -517,9 +543,27 @@ class base(baseprocess):
         handle_serial() to process incoming serial data. The base class provides the infrastructure for message 
         handling and communication with the bus, while the handler class contains the specific logic for handling UGV-related messages.
     """
+
     def run(self):
         # Main loop to receive messages from the bus and handle them, runs until termination signal is received
         self.fetchtopics() # Fetch the topics and handlers before starting the main loop
+
+        b.logger.debug("Setting UART echo mode off")
+        serialmsg = json.dumps({"T":143,"cmd":0})  # set uart echo mode off
+        ugv.write_serial(serialmsg, source=f"CMD_UART_ECHO_MODE 0")
+
+
+        ugv_updates_interval = b.config.getint("ugv", "ugv_updates_interval", fallback=1234) 
+        if ugv_updates_interval > 0:
+            # Request regular updates from the UGV firmware, which can be used to implement a watchdog or periodic status updates in the future.
+            b.logger.debug(f"Requesting regular updates from UGV firmware every {ugv_updates_interval} milliseconds")
+
+            serialmsg = json.dumps({"T":142,"cmd":str(ugv_updates_interval)}) # set interval time: CMD_FEEDBACK_FLOW_INTERVAL
+            ugv.write_serial(serialmsg, source=f"CMD_FEEDBACK_FLOW_INTERVAL {ugv_updates_interval}")
+        
+            serialmsg = json.dumps({"T":131,"cmd":1}) # set CMD_BASE_FEEDBACK_FLOW
+            ugv.write_serial(serialmsg, source=f"CMD_BASE_FEEDBACK_FLOW 1")
+
         while self.running:
             # read topic and message from the SUB socket, then handle the message
             events = dict(self.poller.poll(timeout=10))

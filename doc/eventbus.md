@@ -39,8 +39,10 @@ Key fields:
 
 See [enumeration.md](enumeration.md) for enum definitions.
 
-Navigation pose updates use `state.pose`; sparse occupancy-grid snapshots use
-`state.navigation_grid` and contain only nonzero cells as flat index/value pairs.
+Navigation pose updates use `state.pose`; packed occupancy-grid snapshots use
+`state.navigation_grid` with `width`, `height`, `resolution_m`, `origin_cell`,
+`bits_per_cell`, `heading_deg`, and a base64-encoded `occupancy` byte array.
+Each byte stores two four-bit cells, low nibble first.
 
 ## Endpoints (from config.ini)
 The default endpoint roles are:

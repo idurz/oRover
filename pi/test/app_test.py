@@ -31,18 +31,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Test app.py HTTP->bus bridge")
     parser.add_argument("--config", default=default_config_path(), help="Path to config.ini")
     parser.add_argument("--url", default="http://localhost:5000/control", help="app /control URL")
-    parser.add_argument("--action", default="stop", help="Control action (forward/back/left/right/stop)")
+    parser.add_argument(
+        "--action",
+        default="stop",
+        choices=("forward", "back", "left", "right", "stop", "shutdown"),
+        help="Control action; shutdown gracefully stops the oRover launcher",
+    )
     parser.add_argument("--timeout", type=float, default=6.0, help="Expectation timeout in seconds")
     args = parser.parse_args()
 
     pub_endpoint, sub_endpoint = read_eventbus_config(args.config)
-    topic = enum_to_topic(orover.cmd.set_motor_speed)
+    expected_reason = orover.cmd.shutdown if args.action == "shutdown" else orover.cmd.set_motor_speed
+    topic = enum_to_topic(expected_reason)
 
     expected = Expectation(
-        description=f"app should publish cmd.set_motor_speed for action={args.action}",
+        description=f"app should publish {expected_reason.name} for action={args.action}",
         topic=topic,
         timeout=args.timeout,
-        validator=lambda msg: int(msg.get("reason", -1)) == int(orover.cmd.set_motor_speed),
+        validator=lambda msg: int(msg.get("reason", -1)) == int(expected_reason),
     )
 
     print(f"INFO: config={args.config}")

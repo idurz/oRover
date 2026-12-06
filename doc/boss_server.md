@@ -56,17 +56,24 @@ Messages that fail validation are discarded and logged.
 ## Current BOSS handlers
 - `event_heartbeat(msg)`: stores heartbeat timestamps per process
 - `event_object_detected(msg)`: validates obstacle distances and updates the local occupancy grid
-- `state_motion(msg)`: extracts heading, pitch, roll, left/right speed; calls `update_pose_from_motion`
-- `state_battery(msg)`: triggers `event.lowBattery` or `cmd.shutdown` based on configured voltage thresholds
+- `state_motion(msg)`: reads type-1001 wheel speeds from `L`/`R` without treating
+  `r` or `y` as a heading; type-1002 abbreviated fields are not remapped, and
+  other motion messages use their existing named fields
+- `state_battery(msg)`: reads type-1001 voltage from `v` and triggers
+  `event.lowBattery` or `cmd.shutdown` based on configured voltage thresholds
 
 ## Dead-reckoning pose integration
-`update_pose_from_motion(heading, left_speed, right_speed)` is called on every `state.motion` message:
+Navigation calculations and occupancy-grid helpers are implemented in
+`pi/navigation_grid.py`; BOSS passes the navigation state into those functions.
+`update_pose_from_motion(nav_state, heading, left_speed, right_speed)` is called
+for base feedback:
 - integrates forward velocity `v = (left + right) / 2` over elapsed time `dt`
 - updates `nav_state.pose.x_m` and `y_m` from heading and velocity
 - overwrites `heading_deg` from IMU heading when present
 
 ## Background loops
-In addition to message handlers, `boss.py` starts optional daemon loops (config-driven):
+`boss.py` starts optional daemon loops (config-driven); their navigation logic
+is implemented in `pi/navigation_grid.py`:
 - `snapshot_logger_loop`: periodic debug snapshot logging
 - `publish_pose_loop`: publishes `state.pose` snapshots at configured interval
 

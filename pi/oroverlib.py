@@ -7,6 +7,7 @@
 """
 
 import argparse
+
 import configparser
 from enum import IntEnum, unique
 import os
@@ -16,7 +17,8 @@ DEFAULT_CONFIG_PATH = "/etc/orover/config.ini"
 
 # Read configuration from the runtime config file.
 def readConfig(name_requested=False):
-
+    import os
+    import sys  
     # Check if config file is given as argument, otherwise use default
     parser = argparse.ArgumentParser(description=f"Object Recognition and Versatile Exploration Robot")
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH
@@ -184,6 +186,7 @@ class state(IntEnum):
     goal                               = 5102
     motion                             = 5103
     navigation_grid                    = 5104
+    base_feedback                      = 5105
 
     battery                            = 5200
     charging                           = 5201

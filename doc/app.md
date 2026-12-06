@@ -36,7 +36,8 @@ clients:
 - `state_pose(msg)`: validates and emits Socket.IO `pose` event (see below)
 
 ## Pose handling
-`state_pose` reads the canonical nested payload from `boss.py`:
+`boss.py` publishes `state.pose` after each base-feedback update. `state_pose`
+reads the canonical nested payload:
 ```
 body.pose.x_m
 body.pose.y_m
@@ -47,29 +48,33 @@ body.grid.origin_cell (optional grid origin)
 body.ts             (optional timestamp)
 ```
 For backward compatibility, flat top-level `body.x_m / body.y_m / body.heading_deg` is also accepted.
-All three coordinate fields must be numeric; malformed payloads are discarded with a warning log.
+All three coordinate fields must be finite numbers; malformed payloads are discarded with a warning log.
 
 The Socket.IO `pose` event emitted to browsers:
 ```json
 { "x": 0.0, "y": 0.0, "h": 0.0, "ts": "...", "grid": { "preview": [[...]], "resolution_m": 0.05, "origin_cell": 10 } }
 ```
-The `grid` field contains whichever valid preview and metadata fields were received. The main page embeds the live grid, which is also available separately at `/grid`.
+The `grid` field contains whichever valid preview and metadata fields were received. The main page renders the live grid directly in a canvas, showing the recorded path without a separate robot marker. Its orientation is fixed: the robot's initial forward direction is up, and a left turn points left. Pose coordinates and the grid data sent over the bus are unchanged.
 
 ## Emitting states to browser
 Each handler emits a Socket.IO event directly when a bus message arrives.
 There is no periodic batch-emit thread; updates reach the browser as events occur.
 
 Web UI note (2026-06-04):
-- The browser-side Socket.IO handlers in `pi/static/js/orover.js` normalize IMU and battery values before numeric formatting.
+- Type-1001 and type-1002 telemetry is forwarded to the browser with the original abbreviated UGV keys (`L`, `R`, `r`, `p`, `y`, `v`, and related fields).
+- The browser-side Socket.IO handlers in `pi/static/js/orover.js` normalize numeric values before formatting them.
 - This prevents failures like `TypeError: data.roll.toFixed is not a function` when incoming payload values are strings, null, or missing.
 - Invalid values display as `--` instead of interrupting real-time UI updates.
 
 ## Control path
+The **Reset navigation** button requests that BOSS clear the grid and reset
+its estimated position and heading. The current position becomes the center,
+facing north. It does not stop the robot or clear routes.
+
 Typical control flow:
-1. Browser sends POST `/control` with an action (`forward`, `left`, `stop`, ...)
-2. `app.py` maps action to wheel speeds
-3. `app.py` publishes a bus event (`orover.cmd.set_motor_speed`)
-4. Other components (for example `ugv.py`) consume and execute
+1. Browser sends POST `/control` with a drive action or `shutdown`
+2. `app.py` maps drive actions to wheel speeds, or publishes `orover.cmd.shutdown`
+3. The launcher stops child processes gracefully for a shutdown request; power remains on for manual switch-off
 
 Route flow:
 1. Browser sends POST `/route` with a filename and a JSON list in `route`
@@ -79,12 +84,11 @@ Route flow:
 
 ## HTTP routes currently exposed
 - `GET /` renders the main UI
-- `GET /grid` renders the navigation grid; `?embedded=1` omits the standalone page chrome
 - `GET /grid-data` returns the latest map, robot pose, resolution and origin
 - `GET /debug` renders the log viewer; `GET /debug-log` returns the log tail
 - `POST /publish` publishes a generic bus message
 - `GET /messages` returns recent in-memory messages
-- `POST /control` sends wheel speed commands
+- `POST /control` sends wheel speed commands or requests graceful oRover shutdown
 - `GET /route-files` lists route CSV files
 - `POST /readroute` loads a selected route file and sends one `cmd.moveRoute` command
 - `POST /route` saves a named route as CSV without starting it

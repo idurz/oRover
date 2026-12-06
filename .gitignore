@@ -4,3 +4,5 @@ config.ini
 pi/config.ini
 pi/config/*.local.ini
 pi/.venv/
+__pycache__/
+*.pyc

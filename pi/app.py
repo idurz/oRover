@@ -10,20 +10,12 @@ import csv
 import os
 import sys
 from base_process import baseprocess, handler
-from navigation_grid import decode_grid
 
 
 state = {"temperature": 22,
         "speed": 13,
         "angle": 0,
         "voltage": 14}
-
-shared_state = {
-    "map": {},
-    "robot": {},
-    "resolution": 0.05,
-    "origin_cell": None,
-}
 
 ###########################################################################
 # Handlers
@@ -70,91 +62,20 @@ class handler:
     
 
     def state_battery(self, msg):
-        voltage = msg.get("body", {}).get("voltage")
-        p.logger.info(f"Battery data - Voltage: {voltage} V")
-        socketio.emit("battery", {"voltage": voltage})
+        body = msg.get("body", {})
+        p.logger.info(f"Battery data - v: {body.get('v')}")
+        socketio.emit("battery", body)
         return True
         
 
-    def state_motion(self, msg): 
-        # Example handler for IMU state messages, expects body to contain "heading", "pitch", and "roll" fields
-        heading = msg.get("body", {}).get("heading")
-        pitch = msg.get("body", {}).get("pitch")
-        roll = msg.get("body", {}).get("roll")
-        if heading is not None and pitch is not None and roll is not None:
-            p.logger.info(f"IMU data - Heading: {heading} deg, Pitch: {pitch} deg, Roll: {roll} deg")
-            socketio.emit("imu", {"h": heading, "p": pitch, "r": roll})
-            return True
-        else:
-            p.logger.warning("Received IMU state message without required fields")
-            return False
-
-
-    def state_pose(self, msg):
-        # Read-only navigation snapshot updates from navigation process.
+    def state_navigation_grid(self, msg):
+        p.logger.debug("Received navigation grid update")
+        # We do not keep a copy of the grid here. Nor do we validate its contents. We simply forward it to the frontend.
         body = msg.get("body", {})
         if not isinstance(body, dict):
-            p.logger.warning(f"Discarding pose update: invalid body type {type(body)}")
+            p.logger.warning("Discarding navigation grid update: body is not an object")
             return False
-
-        # Canonical pose payload shape is body.pose.{x_m,y_m,heading_deg}.
-        # Keep backward compatibility with older flat body.{x_m,y_m,heading_deg} payloads.
-        pose_obj = body.get("pose", body)
-        if not isinstance(pose_obj, dict):
-            p.logger.warning("Discarding pose update: body.pose is not an object")
-            return False
-
-        x = self._as_float(pose_obj.get("x_m"))
-        y = self._as_float(pose_obj.get("y_m"))
-        h = self._as_float(pose_obj.get("heading_deg"))
-        if x is None or y is None or h is None:
-            p.logger.warning(f"Discarding pose update: non-numeric pose values in {pose_obj}")
-            return False
-
-        payload = {"x": x, "y": y, "h": h}
-        pose_ts = body.get("ts", msg.get("ts"))
-        if pose_ts is not None:
-            payload["ts"] = pose_ts
-
-        # Forward optional preview grid when present so grid.html can render map cells.
-        grid = body.get("grid", {})
-        preview = grid.get("preview") if isinstance(grid, dict) else None
-        if isinstance(preview, list) and (len(preview) == 0 or isinstance(preview[0], list)):
-            payload["grid"] = {"preview": preview}
-            shared_state["map"] = preview
-        resolution_m = self._as_float(grid.get("resolution_m")) if isinstance(grid, dict) else None
-        if resolution_m is not None and resolution_m > 0:
-            payload.setdefault("grid", {})["resolution_m"] = resolution_m
-            shared_state["resolution"] = resolution_m
-        origin_cell = self._as_float(grid.get("origin_cell")) if isinstance(grid, dict) else None
-        if origin_cell is not None:
-            payload.setdefault("grid", {})["origin_cell"] = origin_cell
-            shared_state["origin_cell"] = origin_cell
-
-        shared_state["robot"] = [x, y, h]
-
-        p.logger.info(f"Pose update - x={x:.3f}, y={y:.3f}, h={h:.2f}")
-        socketio.emit("pose", payload)
-        return True
-
-
-    def state_navigation_grid(self, msg):
-        body = msg.get("body", {})
-        try:
-            grid, resolution, origin_cell = decode_grid(body)
-        except (TypeError, ValueError) as exc:
-            p.logger.warning("Discarding navigation grid update: %s", exc)
-            return False
-
-        shared_state["map"] = grid
-        shared_state["resolution"] = resolution
-        shared_state["origin_cell"] = origin_cell
-        p.logger.debug(
-            "Navigation grid update: %dx%d cells, %d occupied",
-            body["height"],
-            body["width"],
-            len(body["cells"]),
-        )
+        # Emit the navigation grid to the frontend, it is already base64 encoded
         socketio.emit("grid", body)
         return True
     
@@ -250,13 +171,6 @@ def index():
     hb_interval = config.getint("orover", "heartbeat_interval", fallback=20)
     return render_template("index.html", heartbeat_interval=hb_interval)
 
-# ---------------------------
-# /grid route -> frontend sends messages to BOSS
-# ---------------------------
-@app.route("/grid")
-def grid_view():
-    return render_template("grid.html", embedded=request.args.get("embedded") == "1")
-
 
 @app.route("/debug")
 def debug_view():
@@ -270,20 +184,6 @@ def debug_view():
             sources.append({"value": name, "label": label})
 
     return render_template("debug.html", sources=sources)
-
-# ---------------------------
-# /grid-data -> frontend sends messages to BOSS
-# ---------------------------
-@app.route("/grid-data")
-def grid_data():
-    # Return the current grid and robot state as JSON for the frontend to render.
-    return jsonify({
-        "map": shared_state.get("map", {}),
-        "robot": shared_state.get("robot", {}),
-        "resolution": shared_state.get("resolution", 0.05),
-        "origin_cell": shared_state.get("origin_cell"),
-    })
-
 
 @app.route("/debug-log")
 def debug_log():
@@ -334,6 +234,25 @@ def control():
     data = request.get_json() or {}
     action = data.get("action")
     p.logger.debug(f"Received control command {action}")
+    if action == "reset_navigation":
+        answer = p.send_event(
+            src=orover.controller.remote_interface,
+            reason=orover.cmd.reset,
+            body={"target": "navigation"},
+        )
+        if not answer:
+            return jsonify({"error": "Could not request navigation reset"}), 503
+        return jsonify({"status": "reset_requested"}), 202
+    if action == "shutdown":
+        answer = p.send_event(
+            src=orover.controller.remote_interface,
+            reason=orover.cmd.shutdown,
+            body={"reason": "web_control_panel"},
+        )
+        if not answer:
+            return jsonify({"error": "Could not publish shutdown request"}), 503
+        return jsonify({"status": "shutdown_requested"}), 200
+
     # Handle actions: forward, back, left, right
     # Replace the following with your actual control logic
     # Map actions to motor speeds
@@ -433,4 +352,4 @@ if __name__ == "__main__":
     port = config.getint('app', 'port', fallback=5000)
 
     p.logger.info(f"Starting Flask app with debug={debug_mode}, host={host}, port={port}")
-    socketio.run(app, host=host, port=port, debug=debug_mode, use_reloader=False,allow_unsafe_werkzeug=True)
+    socketio.run(app, host=host, port=port, debug=debug_mode, use_reloader=True,allow_unsafe_werkzeug=True)

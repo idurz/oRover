@@ -2,17 +2,42 @@
 
 All notable changes to this project are documented in this file.
 
+## Update 2026-12-06
+
+### Navigation
+- Integrate wheel speeds from `state.base_feedback` using differential-drive kinematics and mark the cells between poses as the traveled path.
+- Store the full occupancy grid as four-bit cells and publish base64-encoded grid snapshots periodically, including resolution, origin, and heading.
+- Add a browser reset action that clears the grid and resets the estimated pose to the center with zero heading.
+- Remove the sparse grid and separate pose publishing paths. Obstacle events are validated but no longer update the grid; motion-state handling is not implemented.
+
+### Web interface
+- Replace custom styling with Bootstrap and render the navigation grid directly on the control panel instead of using a separate grid page.
+- Decode packed two-bit and four-bit grids in the browser and display the six defined cell types in different colors.
+- Remove the `/grid` and `/grid-data` routes; forward grid snapshots directly to browsers.
+- Add a confirmed graceful shutdown action and display battery warning and shutdown thresholds.
+
+### UGV, messaging, and logging
+- Publish type-1001 base feedback as `state.base_feedback` and type-1002 IMU feedback as `state.motion`, retaining the UGV's abbreviated field names. Battery updates include voltage thresholds.
+- Configure the UGV's feedback stream interval in milliseconds and disable UART echo at startup.
+- Set incoming message correlation context before logging, omit message IDs from message bodies in logs, and disable the logserver heartbeat.
+
+### Tests, documentation, and cleanup
+- Add navigation reset, grid decoding and display, heartbeat, pose bridge, telemetry, and UGV emulator test files; extend message ID and serial tests.
+- Update component and configuration documentation, move the start/stop helper scripts to `demos`, and remove obsolete demo files and the old navigation grid module.
+
 ## Update 2026-11-13
 
 ### Message bus and logging
 - Generate 22-character base64url UUIDv4 message IDs while continuing to accept legacy UUIDv4 strings.
 - Use Unix epoch milliseconds for new bus timestamps; continue accepting legacy ISO-8601 timestamps and format both for listener and browser display.
+- Set the message GUID context before logging incoming messages and omit IDs from JSON/log text to keep correlation IDs in the dedicated GUID column.
 - Add per-process log-level overrides with the global level as fallback; set the example `hcsr04` level to `WARNING`.
 - Summarize navigation-grid log records instead of logging their full payloads.
 
 ### UGV and navigation responsiveness
 - Drain queued UGV bus messages in bounded batches and read only buffered serial bytes, avoiding serial-timeout delays to command handling.
 - Stop the HCSR04 process cleanly when no valid sensors are configured.
+- Add a confirmed GUI action to request graceful oRover shutdown while leaving power on for manual switch-off.
 - Publish compact pose updates separately from sparse navigation-grid snapshots; refresh the grid when it changes and periodically for reconnects.
 - Reconstruct the dense grid for the browser and add tests for message IDs, grid encoding and separation, and UGV event-loop behavior.
 - Include originating bus message IDs in UGV serial-write logs for correlation.

@@ -30,6 +30,12 @@ def new_message_id():
     return base64.urlsafe_b64encode(uuid.uuid4().bytes).rstrip(b"=").decode("ascii")
 
 
+def _without_message_id(message):
+    if not isinstance(message, dict):
+        return message
+    return {key: value for key, value in message.items() if key != "id"}
+
+
 def _install_guid_log_record_factory():
     global _log_record_factory_installed
     if _log_record_factory_installed:
@@ -70,7 +76,7 @@ class handler:
 class baseprocess:
     # Base class for all processes, providing common functionality like event handling and heartbeat
 
-    def __init__(self,handler=None,threadingsubsocket=False):
+    def __init__(self,handler=None,threadingsubsocket=False,heartbeat_enabled=True):
         # Beam me up, Scotty! Initialize the process, read configuration, set up logging and ZMQ sockets, and prepare for message handling and heartbeat
 
         self.config, self.configfile = orover.readConfig(True)  # Read configuration from config.ini file
@@ -115,7 +121,7 @@ class baseprocess:
 
         # is heart_beat_interval configured? If so, start the heartbeat thread
         self.heart_beart_interval = self.config.getint('orover','heartbeat_interval',fallback=0)
-        if self.heart_beart_interval > 0:
+        if heartbeat_enabled and self.heart_beart_interval > 0:
             self.hb_thread = threading.Thread(target=self._heartbeat_loop, daemon=True)
             self.hb_thread.start()
 
@@ -262,14 +268,14 @@ class baseprocess:
             # find src in enums for better logging, otherwise log the numeric value
             src_name = self.enum_to_name(src)
             reason_name = self.enum_to_name(reason)
-            #self.logger.debug(f"Preparing to send event with src {src_name}, reason {reason_name}, body {body} and prio {prio}")
+            self.logger.debug(f"Preparing to send message {msg_id} for event with src {src_name}, reason {reason_name}, body {body} and prio {prio}")
 
             if not isinstance (src,(orover.origin, orover.actuator, orover.controller)):
-                self.logger.error(f"Invalid 'src' field, must be known enum ({src})")
+                self.logger.error(f"Invalid 'src' field in message {msg_id}, must be known enum ({src})")
                 return False
 
             if not isinstance(reason, (orover.cmd, orover.state, orover.event)):
-                self.logger.error(f"Invalid 'reason' field must be known enum ({reason})")
+                self.logger.error(f"Invalid 'reason' field in message {msg_id}, must be known enum ({reason})")
                 return False
 
             # check if body is valid json
@@ -278,14 +284,14 @@ class baseprocess:
                 try:
                     body_field = json.loads(body)
                 except (json.JSONDecodeError, ValueError):
-                    self.logger.error(f"{body} is not valid JSON")
+                    self.logger.error(f"Body in message {msg_id} is not valid JSON ({body})")
                     return False
 
             # priority: accept an int or Priority member
             if prio is None:
                 prio = orover.priority.normal
                 if not isinstance(prio,orover.priority):
-                    self.logger.error(f"Invalid 'prio' field must be known enum ({prio})")
+                    self.logger.error(f"Invalid 'prio' field in message {msg_id},  must be known enum ({prio})")
                     return False
 
 
@@ -302,7 +308,7 @@ class baseprocess:
 
             # create the topic string and JSON encode the message, then send to the bus
             msgstring = self.mogrify(self.enum_to_name(reason), msg)
-            self.logger.info(f"Publishing event {self.enum_to_name(reason)}")
+            self.logger.debug(f"Publishing event {self.enum_to_name(reason)}")
 
             self.pub.send_string(msgstring)
         except Exception as e:
@@ -395,10 +401,10 @@ class baseprocess:
     def valid_message(self, msg):
         # Check if the message has the required fields and valid values, return True if valid, False otherwise
         if not self.all_fields_present(msg):
-            self.logger.error(f"Discarding message {msg} --> Field missing in message")
+            self.logger.error("Discarding message %s --> Field missing in message", _without_message_id(msg))
             return False
         if not self.valid_uuid(msg['id']):
-            self.logger.error(f"Discarding message {msg} --> {msg['id']}<< is not a valid compact or legacy UUID")
+            self.logger.error("Discarding message with invalid ID: %s", _without_message_id(msg))
             return False
         if not self.valid_datetime(msg['ts']):
             self.logger.error(f"Discarding message >>{msg['ts']}<< is not epoch milliseconds or a legacy ISO timestamp")
@@ -414,39 +420,42 @@ class baseprocess:
 
     def handle_message(self, topicmsg):
         # retrieve the topic and message from the received zmq message, and validate the message structure and content
-        is_navigation_grid = isinstance(topicmsg, str) and topicmsg.startswith("state.navigation_grid ")
-        if is_navigation_grid:
-            self.logger.debug("Message received : state.navigation_grid (sparse payload omitted)")
-        else:
-            self.logger.debug(f"Message received : {topicmsg}")
-        topic , msg = self.demogrify(topicmsg)
+        topic, msg = self.demogrify(topicmsg)
         token = self.set_log_guid(msg.get("id") if isinstance(msg, dict) else "-")
+        is_navigation_grid = isinstance(topicmsg, str) and topicmsg.startswith("state.navigation_grid ")
 
         try:
+            if is_navigation_grid:
+                self.logger.debug("Message received : state.navigation_grid (navigation grid payload not shown due to size)")
+            elif isinstance(msg, dict):
+                self.logger.debug("Message received : %s", self.mogrify(topic, _without_message_id(msg)))
+            else:
+                self.logger.debug("Message received : %s", topicmsg)
+
             if not topic in self.known_topics:
                 # this is not an error since we might receive messages that are not relevant for this process, but log it for debugging purposes
                  return None
             
             if self.pause and topic != "cmd_resume":
-                self.logger.debug(f"Process is paused, ignoring message {msg['id']} with topic {topic}")
+                self.logger.debug("Process is paused, ignoring message with topic %s", topic)
                 return None
 
             if not self.valid_message(msg):
-                self.logger.error(f"Invalid message: {msg}")
+                self.logger.error("Invalid message: %s", _without_message_id(msg))
                 return None   
                     
             reason = msg['reason']
             try:
                 handler_routine = self.dispatch[reason]
             except KeyError:
-                self.logger.error(f"Message : {msg['id']} discarded, no handler for reason {self.enum_to_name(reason)} available in {self.myname} server")
+                self.logger.error("Message discarded, no handler for reason %s available in %s server", self.enum_to_name(reason), self.myname)
                 return None
             
             handler_routine(msg)
             if is_navigation_grid:
                 self.logger.debug("Message handled : state.navigation_grid")
             else:
-                self.logger.debug(f"Message handled : {msg}")
+                self.logger.debug("Message handled : %s", self.mogrify(topic, _without_message_id(msg)))
             return
         finally:
             self.reset_log_guid(token)
@@ -455,6 +464,7 @@ class baseprocess:
     def fetchtopics(self):
         # Fetch the list of topics from the handler methods defined in the handler class, and populate the dispatch dictionary and known_topics list
         for j in dir(self.handler):
+            #self.logger.debug(f"Found in dir: {j} ")  
             if callable(getattr(self.handler, j)) and not j.startswith("__"):
                 c, topic = j.split("_", 1)
                 self.logger.debug(f"Registering handler for topic {topic} as {self.name_to_enum(topic)}")

@@ -4,7 +4,7 @@
 */
 
 const HB_STALE_MS    = HB_INTERVAL_MS * 1.2;
-console.log("oRover JavaScript library loaded");
+console.log("ohohRover JavaScript library loaded");
 // Socket.IO client setup
 const socket = io()
 
@@ -12,6 +12,142 @@ function asFixed(value, digits = 2, fallback = "--") {
   const n = Number(value);
   return Number.isFinite(n) ? n.toFixed(digits) : fallback;
 }
+
+const gridCanvas = document.getElementById("gridCanvas");
+const gridContext = gridCanvas?.getContext("2d") || null;
+let gridMap = { width: 0, 
+                height: 0, 
+                map: [], 
+                bits_per_cell: 0, 
+                resolution: 0, 
+                origin_cell: 0, 
+                heading_deg: 0 };
+let gridRobot = [0, 0, 0];
+let gridPoseVersion = 0;
+const gridTrail = [];
+
+let route = [];
+
+function resizeGridCanvas() {
+  if (!gridCanvas || !gridContext) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = gridCanvas.getBoundingClientRect();
+  const width = Math.max(1, Math.round(rect.width * dpr));
+  const height = Math.max(1, Math.round(rect.height * dpr));
+  if (gridCanvas.width !== width || gridCanvas.height !== height) {
+    gridCanvas.width = width;
+    gridCanvas.height = height;
+  }
+  return { width, height };
+} // resizeGridCanvas
+
+function decodeGrid(data) {
+  // Decode the occupancy grid from the server response and store it in the map object
+  if (!data || typeof data.occupancy !== "string") {
+    console.warn("Ignoring grid with missing occupancy data");
+    return null;
+  }
+
+  const width = Number(data.width);
+  const height = Number(data.height);
+  const bitsPerCell = data.bits_per_cell ?? 2;
+  const cellCount = width * height;
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || !Number.isSafeInteger(cellCount)) {
+    console.warn("Ignoring grid with invalid dimensions");
+    return null;
+  }
+
+  if (bitsPerCell !== 2 && bitsPerCell !== 4) {
+    console.warn("Ignoring grid with unsupported bits_per_cell:", bitsPerCell);
+    return null;
+  }
+
+  let packed;
+  try {
+    packed = atob(data.occupancy);
+  } catch (error) {
+    console.warn("Ignoring grid with invalid base64 occupancy data", error);
+    return null;
+  }
+
+  const cellsPerByte = 8 / bitsPerCell;
+  if (packed.length !== Math.ceil(cellCount / cellsPerByte)) {
+    console.warn("Ignoring grid with invalid packed occupancy length");
+    return null;
+  }
+
+  const map = Array.from({ length: height }, () => Array(width).fill(0));
+  const mask = (1 << bitsPerCell) - 1;
+  for (let index = 0; index < cellCount; index++) {
+    const byte = packed.charCodeAt(Math.floor(index / cellsPerByte));
+    map[Math.floor(index / width)][index % width] = (byte >> ((index % cellsPerByte) * bitsPerCell)) & mask;
+  }
+  console.log("decodeGrid: map decoded");
+  return map;
+} // decodeGrid
+
+function updateGrid(data) {
+  // Received an update from the server and update the local grid state accordingly in gridMap
+  console.log("updateGrid: ", data);
+  const map = decodeGrid(data);
+  if (!map) return false;
+  gridMap = { width: Number(data.width), 
+              height: Number(data.height), 
+              map: map, 
+              bits_per_cell: Number(data.bits_per_cell),
+              resolution: Number(data.resolution_m),
+              origin_cell: Number(data.origin_cell),
+              heading_deg: Number(data.heading_deg)
+            };
+  return true;
+} // updateGrid
+
+function gridCellColor(value) {
+  return ["#dce4ec", "#f6f8fb", "#17212b", "#2a9d8f", "#dc3545", "#ffc107"][Number(value) || 0];
+} // gridCellColor
+
+function renderGrid() {
+  // use gridMap to render the occupancy grid
+  console.log("Rendering grid");
+  if (!gridCanvas || !gridContext) {
+    console.log("Grid canvas or context not available");
+    return;
+  }
+  const size = resizeGridCanvas();
+  if (!size) {
+    console.log("Failed to resize grid canvas");
+    return;
+  }
+
+  const { width, height } = size;
+  gridContext.clearRect(0, 0, width, height);
+  const map = gridMap.map;
+  if (!Array.isArray(map) || map.length === 0 || !Array.isArray(map[0])) {
+    gridContext.fillStyle = "#f6f8fb";
+    gridContext.fillRect(0, 0, width, height);
+    gridContext.fillStyle = "#6c757d";
+    gridContext.textAlign = "center";
+    gridContext.textBaseline = "middle";
+    gridContext.font = `${Math.max(14, Math.round(width * 0.025))}px Arial`;
+    gridContext.fillText("Waiting for grid data…", width / 2, height / 2);
+    document.getElementById("gridInfo").textContent = "No grid data yet.";
+    return;
+  }
+
+  const rows = map.length;
+  const cols = map[0].length;
+  const cellWidth = width / rows;
+  const cellHeight = height / cols;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      gridContext.fillStyle = gridCellColor(map[row][col]);
+      gridContext.fillRect((rows - 1 - row) * cellWidth, (cols - 1 - col) * cellHeight, cellWidth, cellHeight);
+    }
+  }
+
+  document.getElementById("gridInfo").textContent = `${rows} x ${cols} cells which is in real world ${(rows * gridMap.resolution).toFixed(2)}m x ${(cols * gridMap.resolution).toFixed(2)}m`;
+} // renderGrid
+
 
 /* 
    SOCKET.IO EVENT HANDLERS
@@ -21,9 +157,22 @@ function asFixed(value, digits = 2, fallback = "--") {
 
 socket.on("connect", () => {
   console.log("Connected to server");
-});
+  //fetchGridData();
+}); // socket connect
+
+
+socket.on("disconnect", () => {
+  console.log("Disconnected from server");
+  const button = document.getElementById("shutdownBtn");
+  if (button?.disabled) {
+    document.getElementById("shutdownStatus").textContent =
+      "Control connection closed. Confirm oRover has stopped before switching off power.";
+  }
+}); // socket disconnect
+
 
 socket.on("heartbeat", (data) => {
+  //console.log("heartbeat - Received:", data);
   const tbody = document.getElementById("heartbeat");
   const ts = typeof data.ts === "number"
     ? new Date(data.ts).toTimeString().slice(0, 8)
@@ -34,59 +183,78 @@ socket.on("heartbeat", (data) => {
   if (!row) {
     row = document.createElement("tr");
     row.dataset.name = data.me;
-    row.innerHTML = `<td style="text-align:left">${data.me}</td><td class="hb-ts"></td>`;
+    row.innerHTML = `<td>${data.me}</td><td class="hb-ts"></td>`;
     tbody.appendChild(row);
   }
   const tsCell = row.querySelector(".hb-ts");
   tsCell.textContent = ts;
-  tsCell.style.color = "";
+  tsCell.classList.remove("text-danger");
   row.dataset.lastSeen = Date.now();
-});
+}); // socket heartbeat
 
-socket.on("statusUpdate", (data) => {
-  console.log("Received statusUpdate:", data);
-  //document.getElementById("temperature").textContent = asFixed(data.temperature);
-  //d/ocument.getElementById("speed").textContent = asFixed(data.speed);
-  //document.getElementById("angle").textContent = asFixed(data.angle);
-});
 
-socket.on("imu", (data) => {
-  document.getElementById("imuHeading").textContent = asFixed(data.h);
-  document.getElementById("imuPitch").textContent = asFixed(data.p);
-  document.getElementById("imuRoll").textContent = asFixed(data.r);
-  document.getElementById("leftSpeed").textContent = asFixed(data.left_speed);
-  document.getElementById("rightSpeed").textContent = asFixed(data.right_speed);  
-});
+// socket.on("imu", (data) => {
+//   console.log("imu - Received:", data); 
+//   const wireKeys = ["L", "R", "r", "p", "y", "ax", "ay", "az", "gx", "gy", "gz", "mx", "my", "mz", "temp"];
+//   const hasWireFields = wireKeys.some((key) => key in data);
+//   const labels = hasWireFields
+//     ? ["UGV r", "UGV p", "UGV y"]
+//     : ["IMU heading", "IMU pitch", "IMU roll"];
+//   document.getElementById("imuRLabel").textContent = labels[0];
+//   document.getElementById("imuPLabel").textContent = labels[1];
+//   document.getElementById("imuYLabel").textContent = labels[2];
+//   document.getElementById("imuR").textContent = asFixed(hasWireFields ? data.r : data.h);
+//   document.getElementById("imuP").textContent = asFixed(data.p);
+//   document.getElementById("imuY").textContent = asFixed(hasWireFields ? data.y : data.r);
+//   document.getElementById("leftSpeed").textContent = asFixed(hasWireFields ? data.L : data.left_speed);
+//   document.getElementById("rightSpeed").textContent = asFixed(hasWireFields ? data.R : data.right_speed);
+// }); // socket imu
 
 socket.on("battery", (data) => {
-  document.getElementById("voltage").textContent = asFixed(data.voltage);
-});
+  console.log("battery - Received:", data);
+  lowVoltage = asFixed(data.low);
+  shutdownVoltage = asFixed(data.shutdown);
+  // change color based on voltage thresholds
+  const voltageCell = document.getElementById("voltage");
+  if (data.v <= data.shutdown) {
+    voltageCell.classList.add("text-danger");
+  } else if (data.v <= data.low) {
+    voltageCell.classList.add("text-warning");
+  } else {
+    voltageCell.classList.remove("text-danger", "text-warning");
+  } 
+  document.getElementById("voltage").textContent = asFixed(data.v);
+}); // socket battery
 
-socket.on("pose", (data) => {
-  console.log("pose - Received:", data);
-//  const pose = data.pose || {};
-//  const speed = data.speed || {};
-//  const grid = data.grid || {};
-//
-//  document.getElementById("navPose").textContent =
-//    `x=${Number(pose.x_m || 0).toFixed(2)}, y=${Number(pose.y_m || 0).toFixed(2)}, h=${Number(pose.heading_deg || 0).toFixed(2)}`;
-//  document.getElementById("navSpeed").textContent =
-//    `L=${speed.left_mps ?? '--'}, R=${speed.right_mps ?? '--'}`;
-//  document.getElementById("navObstacles").textContent = String(data.obstacle_count ?? 0);
-//
-//  const preview = Array.isArray(grid.preview) ? grid.preview : [];
-//  document.getElementById("navGridMeta").textContent =
-//    `${preview.length}x${preview[0] ? preview[0].length : 0}, res=${grid.resolution_m ?? '--'}m`;
-//
-//  const chars = preview.map((row) =>
-//    row.map((v) => {
-//      if (v >= 0.8) return "#";
-//      if (v >= 0.2) return "+";
-//      return ".";
-//    }).join("")
-//  ).join("\n");
-//  document.getElementById("navGrid").textContent = chars;
-});
+// socket.on("pose", (data) => {
+//   console.log("pose - Received:", data);
+//   if (!gridCanvas) return;
+//   const preview = data?.grid?.preview;
+//   const pose = data?.pose || data;
+//   if (Array.isArray(preview) && preview.length > 0 && Array.isArray(preview[0])) gridMap = preview;
+//   const resolution = Number(data?.grid?.resolution_m);
+//   if (Number.isFinite(resolution) && resolution > 0) gridResolution = resolution;
+//   const origin = Number(data?.grid?.origin_cell);
+//   if (Number.isFinite(origin)) gridOriginCell = origin;
+//   const robot = [pose?.x, pose?.y, pose?.h];
+//   if (robot.every((value) => Number.isFinite(Number(value)))) {
+//     gridRobot = robot.map(Number);
+//     gridPoseVersion++;
+//     const last = gridTrail[gridTrail.length - 1];
+//     if (!last || last[0] !== gridRobot[0] || last[1] !== gridRobot[1]) gridTrail.push([gridRobot[0], gridRobot[1]]);
+//   }
+//   renderGrid();
+// }); // socket pose
+
+socket.on("grid", (data) => {
+  console.log("socket on grid - Received");
+  if (updateGrid(data)) 
+      renderGrid();
+}); // socket grid
+
+window.addEventListener("resize", () => {
+  if (gridCanvas) renderGrid();
+}); // window resize
 
 // Periodically mark timestamps red when no heartbeat received within interval * 1.2
 setInterval(() => {
@@ -94,9 +262,9 @@ setInterval(() => {
   document.querySelectorAll("#heartbeat tr[data-last-seen]").forEach(row => {
     const tsCell = row.querySelector(".hb-ts");
     const age = now - Number(row.dataset.lastSeen);
-    tsCell.style.color = age > HB_STALE_MS ? "red" : "";
+    tsCell.classList.toggle("text-danger", age > HB_STALE_MS);
   });
-}, 1000);
+}, 1000); // heartbeat timestamp check
 
 async function sendAction(action) {
   try {
@@ -116,9 +284,52 @@ async function sendAction(action) {
   } catch (e) {
     console.error(e);
   }
-}
+} // sendAction
 
-let route = [];
+async function requestShutdown() {
+  if (!window.confirm("This will stop oRover services but will not switch off power. Wait for this control panel to disconnect before manually switching off power. Continue?")) {
+    return;
+  }
+
+  const button = document.getElementById("shutdownBtn");
+  const status = document.getElementById("shutdownStatus");
+  button.disabled = true;
+  status.textContent = "Requesting graceful shutdown...";
+
+  try {
+    const response = await fetch("/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "shutdown" }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || result.status !== "shutdown_requested") {
+      throw new Error(result.error || `HTTP ${response.status}`);
+    }
+    status.textContent = "Shutdown requested. Wait for this panel to disconnect before switching off power.";
+  } catch (error) {
+    status.textContent = "Shutdown status unknown. Confirm oRover has stopped before switching off power.";
+    console.error("Shutdown request failed or connection closed:", error);
+  }
+} // requestShutdown
+
+async function resetNavigation() {
+  if (!window.confirm("Clear the navigation grid and reset the position and heading?")) return;
+  const status = document.getElementById("resetGridStatus");
+  status.textContent = "Requesting reset...";
+  try {
+    const response = await fetch("/control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset_navigation" }),
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    status.textContent = "Reset requested.";
+  } catch (error) {
+    console.error("Navigation reset request failed:", error);
+    status.textContent = "Reset request failed; check the connection.";
+  }
+}
 
 function addStep() {
   const distance = document.getElementById('afstandInput').value;
@@ -134,7 +345,7 @@ function addStep() {
 
   document.getElementById('afstandInput').value = '';
   document.getElementById('hoekInput').value = '';
-}
+} // addStep
 
 function askRouteFilename(actionLabel) {
   const name = prompt(`Enter filename to ${actionLabel} route:`, "commands.csv");
@@ -147,7 +358,7 @@ function askRouteFilename(actionLabel) {
     return null;
   }
   return trimmed;
-}
+} // askRouteFilename
 
 async function saveRoute() {
   const filename = askRouteFilename('save');
@@ -170,7 +381,7 @@ async function saveRoute() {
   } catch (e) {
     console.error(e);
   }
-}
+} // saveRoute
 
 async function readRoute() {
   try {
@@ -180,29 +391,26 @@ async function readRoute() {
     const list = document.getElementById('routeFileList');
     list.innerHTML = '';
     if (files.length === 0) {
-      list.innerHTML = '<li style="padding:8px; color:#888;">No route files found.</li>';
+      list.innerHTML = '<li class="list-group-item text-secondary">No route files found.</li>';
     } else {
       files.forEach(f => {
         const li = document.createElement('li');
         li.textContent = f;
-        li.style.cssText = 'padding:8px 12px; cursor:pointer; border-bottom:1px solid #eee;';
-        li.addEventListener('mouseenter', () => li.style.background = '#f0f4ff');
-        li.addEventListener('mouseleave', () => li.style.background = '');
+        li.className = 'list-group-item list-group-item-action';
         li.addEventListener('click', () => loadRouteFile(f));
         list.appendChild(li);
       });
     }
-    const overlay = document.getElementById('routePickerOverlay');
-    overlay.style.display = 'flex';
+    bootstrap.Modal.getOrCreateInstance(document.getElementById('routePickerOverlay')).show();
   } catch (e) {
     console.error(e);
     alert('Could not fetch route files.');
   }
-}
+} // readRoute
 
 function closeRoutePicker() {
-  document.getElementById('routePickerOverlay').style.display = 'none';
-}
+  bootstrap.Modal.getInstance(document.getElementById('routePickerOverlay'))?.hide();
+} // closeRoutePicker
 
 async function loadRouteFile(filename) {
   closeRoutePicker();
@@ -221,7 +429,7 @@ async function loadRouteFile(filename) {
   } catch (e) {
     console.error(e);
   }
-}
+} // loadRouteFile
 
 function bindButton(buttonId) {
     const btn = document.getElementById(buttonId);
@@ -244,7 +452,9 @@ function bindButton(buttonId) {
   btn.addEventListener("pointerup", stop);
   btn.addEventListener("pointercancel", stop);
   btn.addEventListener("lostpointercapture", stop);
-}
+} // bindButton
 
 // Bind all buttons
 ["fwdBtn", "backBtn", "leftBtn", "rightBtn"].forEach(bindButton);
+document.getElementById("shutdownBtn").addEventListener("click", requestShutdown);
+document.getElementById("resetGridBtn").addEventListener("click", resetNavigation);

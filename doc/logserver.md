@@ -8,6 +8,9 @@ All processes send log records over TCP to logserver, which centralizes logging 
 a single timestamped file. This makes troubleshooting easier by providing a unified
 view of all process activity.
 
+The logserver does not publish heartbeat events, even when `heartbeat_interval`
+is enabled for other processes.
+
 ## How it works
 
 1. On startup, logserver creates a `logs/` directory (configurable via `logdir` in config.ini)

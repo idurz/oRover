@@ -77,10 +77,16 @@ For each line, `ugv.py` classifies input as:
 The following typed messages are mapped from ESP32 serial input:
 
 - `T=1001` base feedback
-    - publishes `state.battery` with `{"voltage": v}`
-    - publishes `state.motion` with heading/roll/pitch and wheel speeds
+    - publishes `state.battery` with the original voltage key `v`
+    - publishes `state.motion` with the received abbreviated fields unchanged
+      (for example `L`, `R`, `r`, `p`, `y`, `temp`, and module-specific fields)
 - `T=1002` IMU feedback
-    - publishes `state.motion` with IMU channels (`ax/ay/az`, `gx/gy/gz`, `mx/my/mz`)
+    - publishes `state.motion` with the received abbreviated fields unchanged
+      (`r`, `p`, `y`, `ax/ay/az`, `gx/gy/gz`, `mx/my/mz`, and `temp`)
+
+For `T=1001` and `T=1002`, the bridge does not rename wire keys to semantic
+aliases. In particular, `r` remains `r` and `y` remains `y`; their
+interpretation can vary with the UGV module configuration.
 - `T=1003` ESP-NOW receive
     - publishes `state.sensor_status` (`channel=esp_now_recv`)
 - `T=1004` ESP-NOW send status
