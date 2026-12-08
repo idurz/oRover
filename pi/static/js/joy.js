@@ -121,6 +121,7 @@ var JoyStick = (function(container, parameters, callback)
         canvas.addEventListener("touchstart", onTouchStart, false);
         document.addEventListener("touchmove", onTouchMove, false);
         document.addEventListener("touchend", onTouchEnd, false);
+        document.addEventListener("touchcancel", onTouchEnd, false);
     }
     else
     {
@@ -128,6 +129,12 @@ var JoyStick = (function(container, parameters, callback)
         document.addEventListener("mousemove", onMouseMove, false);
         document.addEventListener("mouseup", onMouseUp, false);
     }
+    window.addEventListener("blur", function() {
+        if(pressed === 1) {
+            if("ontouchstart" in document.documentElement) { onTouchEnd(); }
+            else { onMouseUp(); }
+        }
+    });
     // Draw the object
     drawExternal();
     drawInternal();
@@ -154,10 +161,8 @@ var JoyStick = (function(container, parameters, callback)
     function drawInternal()
     {
         context.beginPath();
-        if(movedX<internalRadius) { movedX=maxMoveStick; }
-        if((movedX+internalRadius) > canvas.width) { movedX = canvas.width-(maxMoveStick); }
-        if(movedY<internalRadius) { movedY=maxMoveStick; }
-        if((movedY+internalRadius) > canvas.height) { movedY = canvas.height-(maxMoveStick); }
+        movedX = Math.max(centerX - maxMoveStick, Math.min(centerX + maxMoveStick, movedX));
+        movedY = Math.max(centerY - maxMoveStick, Math.min(centerY + maxMoveStick, movedY));
         context.arc(movedX, movedY, internalRadius, 0, circumference, false);
         // create radial gradient
         var grd = context.createRadialGradient(centerX, centerY, 5, centerX, centerY, 200);
@@ -178,25 +183,16 @@ var JoyStick = (function(container, parameters, callback)
     function onTouchStart(event) 
     {
         pressed = 1;
+        onTouchMove(event);
     }
 
     function onTouchMove(event)
     {
-        if(pressed === 1 && event.targetTouches[0].target === canvas)
+        if(pressed === 1 && event.targetTouches.length && event.targetTouches[0].target === canvas)
         {
-            movedX = event.targetTouches[0].pageX;
-            movedY = event.targetTouches[0].pageY;
-            // Manage offset
-            if(canvas.offsetParent.tagName.toUpperCase() === "BODY")
-            {
-                movedX -= canvas.offsetLeft;
-                movedY -= canvas.offsetTop;
-            }
-            else
-            {
-                movedX -= canvas.offsetParent.offsetLeft;
-                movedY -= canvas.offsetParent.offsetTop;
-            }
+            var rect = canvas.getBoundingClientRect();
+            movedX = (event.targetTouches[0].clientX - rect.left) * canvas.width / rect.width;
+            movedY = (event.targetTouches[0].clientY - rect.top) * canvas.height / rect.height;
             // Delete canvas
             context.clearRect(0, 0, canvas.width, canvas.height);
             // Redraw object
@@ -215,6 +211,7 @@ var JoyStick = (function(container, parameters, callback)
 
     function onTouchEnd(event) 
     {
+        if(pressed !== 1) { return; }
         pressed = 0;
         // If required reset position store variable
         if(autoReturnToCenter)
@@ -243,6 +240,7 @@ var JoyStick = (function(container, parameters, callback)
     function onMouseDown(event) 
     {
         pressed = 1;
+        onMouseMove(event);
     }
 
     /* To simplify this code there was a new experimental feature here: https://developer.mozilla.org/en-US/docs/Web/API/MouseEvent/offsetX , but it present only in Mouse case not metod presents in Touch case :-( */
@@ -250,19 +248,9 @@ var JoyStick = (function(container, parameters, callback)
     {
         if(pressed === 1)
         {
-            movedX = event.pageX;
-            movedY = event.pageY;
-            // Manage offset
-            if(canvas.offsetParent.tagName.toUpperCase() === "BODY")
-            {
-                movedX -= canvas.offsetLeft;
-                movedY -= canvas.offsetTop;
-            }
-            else
-            {
-                movedX -= canvas.offsetParent.offsetLeft;
-                movedY -= canvas.offsetParent.offsetTop;
-            }
+            var rect = canvas.getBoundingClientRect();
+            movedX = (event.clientX - rect.left) * canvas.width / rect.width;
+            movedY = (event.clientY - rect.top) * canvas.height / rect.height;
             // Delete canvas
             context.clearRect(0, 0, canvas.width, canvas.height);
             // Redraw object
@@ -281,6 +269,7 @@ var JoyStick = (function(container, parameters, callback)
 
     function onMouseUp(event) 
     {
+        if(pressed !== 1) { return; }
         pressed = 0;
         // If required reset position store variable
         if(autoReturnToCenter)

@@ -39,6 +39,12 @@ Key fields:
 
 See [enumeration.md](enumeration.md) for enum definitions.
 
+`event.configChanged` carries the complete configuration in `body.config`,
+including secrets. Config-change payloads are redacted from `baseprocess`
+message logs, but subscribers can read and log them. Limit bus access to trusted
+processes and hosts. This is a best-effort notification, not confirmation that
+a process received or applied the values; see [configuration.md](configuration.md).
+
 Navigation pose updates use `state.pose`; packed occupancy-grid snapshots use
 `state.navigation_grid` with `width`, `height`, `resolution_m`, `origin_cell`,
 `bits_per_cell`, `heading_deg`, and a base64-encoded `occupancy` byte array.

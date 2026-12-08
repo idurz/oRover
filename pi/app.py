@@ -9,6 +9,7 @@ import threading
 import csv
 import os
 import sys
+import math
 from base_process import baseprocess, handler
 
 
@@ -256,7 +257,16 @@ def control():
     # Handle actions: forward, back, left, right
     # Replace the following with your actual control logic
     # Map actions to motor speeds
-    if action == "forward":
+    if action == "joystick":
+        x, y = data.get("x"), data.get("y")
+        if (type(x) not in (int, float) or type(y) not in (int, float)
+                or not -100 <= x <= 100 or not -100 <= y <= 100
+                or not math.isfinite(x) or not math.isfinite(y)):
+            return {"error": "Joystick coordinates must be numbers between -100 and 100"}, 400
+        left, right = y + x, y - x
+        scale = max(100, abs(left), abs(right))
+        left_speed, right_speed = 0.5 * left / scale, 0.5 * right / scale
+    elif action == "forward":
         left_speed = 0.5
         right_speed = 0.5
     elif action == "back":
@@ -278,6 +288,8 @@ def control():
     answer = p.send_event(src=orover.controller.remote_interface,
                             reason=orover.cmd.set_motor_speed,   
                             body={"left_speed": left_speed, "right_speed": right_speed})
+    if action == "joystick" and not answer:
+        return jsonify({"error": "Could not publish joystick command"}), 503
     return jsonify({"status": answer}), 200
 
     # Example: small temp/voltage drift to show changes

@@ -76,6 +76,14 @@ Typical control flow:
 2. `app.py` maps drive actions to wheel speeds, or publishes `orover.cmd.shutdown`
 3. The launcher stops child processes gracefully for a shutdown request; power remains on for manual switch-off
 
+The joystick sends `action: "joystick"` with numeric `x` and `y` values from
+-100 to 100. The server mixes them into wheel speeds capped at 0.5 m/s.
+Pressing or moving sends an update; releasing, cancelling touch, or losing
+window focus sends zero speeds. Like the drive buttons, holding still does
+not repeat the command. The firmware's default command timeout is 3 seconds.
+If communication fails, the release command may not reach the rover; verify
+that it has stopped.
+
 Route flow:
 1. Browser sends POST `/route` with a filename and a JSON list in `route`
 2. `app.py` stores that route as a CSV file in `routes/`

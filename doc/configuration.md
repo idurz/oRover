@@ -18,6 +18,47 @@ Python standard libraries to use:
 - [configparser](https://docs.python.org/3/library/configparser.html)
 - [argparse](https://docs.python.org/3/library/argparse.html)
 
+## Configuration changes
+
+BOSS checks the active configuration file's metadata approximately once a
+second. After the metadata remains unchanged for two seconds, it reads the file
+and publishes `event.configChanged`. Replacing the file is detected as well as
+editing it in place. A metadata change can trigger an event even when only
+comments or formatting changed. BOSS does not publish an initial event when the
+file still matches the configuration it loaded at startup.
+
+The event body contains `{"config": {...}}`, with section names mapped to their
+option names and raw string values. A `[DEFAULT]` section is included when it
+has values, and inherited defaults are also included in each section. For
+example:
+
+```json
+{
+  "config": {
+    "hcsr04": {
+      "min_obj_distance": "20",
+      "polling_interval": "1"
+    }
+  }
+}
+```
+
+This example shows only one section; actual events include all sections.
+Invalid or unreadable files are logged and retried without replacing the last
+published configuration. Editing the file alone does not update BOSS's running
+settings.
+
+**No settings currently support dynamic updates.** All values still require a
+restart until their script explicitly handles and applies a change. When support
+is added, document the dynamic values here; the script should log an INFO
+message naming each changed setting it accepts, without logging secrets.
+
+The event includes the complete configuration, including secrets, and can be
+received by any event-bus subscriber. Restrict bus access to trusted processes
+and hosts. Config-change payloads are redacted from `baseprocess` debug logs,
+but other subscribers and tools can still inspect or log them. Pub/sub delivery
+is best-effort; processes that are offline can miss a change.
+
 ## Format
 Each section contains key/value pairs in the form:
 
@@ -113,11 +154,14 @@ See [eventbus.md](eventbus.md).
 See [power.md](power.md).
 
 ### Section [hcsr04]
+
+See [hcsr04.md](hcsr04.md) for sensor wiring, event behavior, and configuration
+details.
+
 | name | default | description |
 |---|---|---|
-| sensor1..sensorN | none | `name, triggerpin, echopin` sensor definition |
-| min_obj_distance | 20.0 | Distance threshold (cm) for object-detected event. Set this value to 0 to receive all
-messages regardless of distance |
+| sensor1..sensorN | none | `name, triggerpin, echopin, angle` sensor definition; entries are read consecutively |
+| min_obj_distance | 20.0 | Distance threshold (cm) for object-detected event. Readings below the threshold (or non-positive readings) are published; setting this to 0 does not publish all positive readings |
 | polling_interval | 0.5 | Poll interval per sensor (seconds) |
 | echo_timeout | n/a (fixed 0.04 in code) | Config key present in `config.ini`, currently not consumed by `hcsr04.py` |
 | speed_of_sound | n/a (fixed 34300.0 in code) | Config key present in `config.ini`, currently not consumed by `hcsr04.py` |

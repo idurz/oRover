@@ -28,9 +28,19 @@ curl -fsSLo install.sh https://raw.githubusercontent.com/idurz/oRover/main/insta
 bash install.sh
 ```
 
-The installer clones into `~/oRover`, installs the Python dependencies, and enables the systemd service for future boots. Pass a directory as an argument to choose another location. It creates `/etc/orover/config.ini`, migrating an existing `pi/config.ini` when present. Running it again fast-forwards the existing checkout and preserves the system configuration; it stops if Git cannot update safely.
+The installer 
+  - clones into `~/oRover`, 
+  - installs the Python dependencies, and 
+  - enables the systemd service for future boots. 
 
-Review `/etc/orover/config.ini` and hardware access before starting the service with `sudo systemctl start orover`. The service runs as the installing user, who needs access to the configuration, serial device and GPIO. See [systemd setup](doc/systemd.md) for details.
+Pass a directory as an argument to choose another location. It creates `/etc/orover/config.ini`, migrating an existing `pi/config.ini` when present. Running it again fast-forwards the existing checkout and preserves the system configuration; it stops if Git cannot update safely.
+
+Review `/etc/orover/config.ini` and hardware access before starting the service with 
+
+```bash
+sudo systemctl start orover
+```
+The service runs as the installing user, who needs access to the configuration, serial device and GPIO. See [systemd setup](doc/systemd.md) for details.
 
 For `/dev/serial0`, the installer disables serial login and enables the Raspberry Pi UART when `raspi-config` is available. This may require a reboot and removes serial-console login access.
 
@@ -67,23 +77,23 @@ Please follow link to [Technical Documentation](doc/technical%20documentation.md
 - UGV serial errors are reported to the application log and systemd journal before the process exits.
 - Updated launcher shutdown reporting and added installer and serial-error tests.
 
-## Start and stop
-
-From the `pi/` directory:
-
-```bash
-PATH="$PWD/.venv/bin:$PATH" ./start  # starts launcher.py in the background
-PATH="$PWD/.venv/bin:$PATH" ./stop   # sends cmd.shutdown through the event bus
-```
-
-Use `./start <config.ini>` or `./stop <config.ini>` to select another config file.
 
 ## 📂 Repository Structure
-- orover     main directory
-  - demos    some test script and unfinished small stuff
-  - doc      detailled documentation
-  - esp      esp software for the driver board
-  - pi       pi software for the host computer
-
+```
+- orover           main directory
+  - demos          some test script and unfinished small stuff
+  - doc            detailled documentation
+    - doc/pics     some graphs for use in documentation
+  - esp            files from WaveShare server for convience
+    - esp/src      c++ files for the daughter board
+    - esp/include  header files for the daughter board
+    - esp/data     daugher board default config files
+  - pi             python software for the host computer
+    - pi/config    example configuration
+    - pi/logs      detailed logfiles and history
+    - static       css and ico file
+      - static/js  javascript files
+    - template     flask template files
+```
 ## Other resources
 [Link to WaveShare folder](https://github.com/waveshareteam/ugv_base_general/tree/main)

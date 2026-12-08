@@ -17,6 +17,12 @@ makes troubleshooting easier.
 
 ## Recent updates
 
+### 2026-12-08: Configuration change notifications
+
+- BOSS broadcasts the full configuration as `event.configChanged` after a stable
+  file change. Settings still require a restart; the event includes secrets.
+  See [configuration.md](configuration.md) for details and precautions.
+
 ### 2026-11-11: Installation, serial access and navigation
 
 - The installer sets up an isolated Python environment and a systemd service, with runtime configuration in `/etc/orover/config.ini`.
@@ -100,6 +106,7 @@ Follow the blue links in the table for the descriptions of the components:
 |oRover|[configuration](configuration.md)   |Configuration reference for active and optional sections                      |
 |oRover|[launcher](launcher.md)             |Process manager that starts/stops configured scripts                          |
 |oRover|[quick-start](quick-start.md)       |Shell wrappers for convenient startup and shutdown                            |
+|oRover|[HC-SR04 sensor](hcsr04.md)         |Raspberry Pi GPIO ultrasonic sensor publisher and configuration               |
 |oRover|[ugv controller](ugv.md)            |Bridge that translates bus commands to ESP serial and maps serial feedback    |
 |oRover|[driver board](driverboard.md)      |UGV ESP microcontroller, sensors, and motor interfaces                        |
 |oRover|[event bus](eventbus.md)            |ZeroMQ XSUB/XPUB proxy for topic-based communication                          |
@@ -172,7 +179,7 @@ For explicit in/out lists per component, see:
 
 | Process | Incoming (handled) | Outgoing (explicit in process) | Outgoing (inherited from `baseprocess`) |
 |---|---|---|---|
-| `boss.py` | `event.heartbeat`, `event.object_detected`, `state.motion`, `state.battery` | `cmd.shutdown` (battery critical), `event.lowBattery` (battery low) | `event.heartbeat` via `_heartbeat_loop` when `heartbeat_interval > 0` |
+| `boss.py` | `event.heartbeat`, `event.object_detected`, `state.motion`, `state.battery` | `cmd.shutdown` (battery critical), `event.lowBattery` (battery low), `event.configChanged` (configuration file change) | `event.heartbeat` via `_heartbeat_loop` when `heartbeat_interval > 0` |
 | `ugv.py` | `cmd.move`, `cmd.moveTo`, `cmd.moveRoute`, `cmd.getParam`, `cmd.setParam`, `cmd.set_motor_speed`, `event.obstacleDetected` | `state.battery`, `state.motion`, `state.sensor_status`, `state.pose`, `state.actuator_speed` | `event.heartbeat` via `_heartbeat_loop` when `heartbeat_interval > 0` |
 | `app.py` | `event.heartbeat`, `state.battery`, `state.motion`, `state.pose` | `cmd.moveRoute`, `cmd.set_motor_speed` | `event.heartbeat` via `_heartbeat_loop` when `heartbeat_interval > 0` |
 | `launcher.py` | `cmd.shutdown` | none (process orchestration only) | `event.heartbeat` via `_heartbeat_loop` when `heartbeat_interval > 0` |

@@ -35,6 +35,7 @@ enum reason values. This is how dispatch is built in the current codebase.
 ### Outgoing (published in `boss.py`)
 - `cmd.shutdown` when battery is at or below shutdown threshold
 - `event.lowBattery` when battery is below low threshold
+- `event.configChanged` when a stable configuration file change is detected
 
 ### Outgoing inherited from `baseprocess`
 - `event.heartbeat` is published periodically by `_heartbeat_loop` when
@@ -52,6 +53,16 @@ Incoming messages are validated before dispatch. The validation includes:
 - valid priority (`prio`) enum value
 
 Messages that fail validation are discarded and logged.
+
+## Configuration change notifications
+
+The BOSS receive loop checks the active configuration file's metadata about
+once per second. Once a change has been stable for two seconds, BOSS reads the
+file and broadcasts its full configuration in `event.configChanged`. Read and
+parse failures are logged and retried. Publishing the event does not apply the
+new values to BOSS or other processes; all settings currently require a
+restart. See [configuration.md](configuration.md) for the event body,
+subscriber limitations, and security warning.
 
 ## Current BOSS handlers
 - `event_heartbeat(msg)`: stores heartbeat timestamps per process

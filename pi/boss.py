@@ -11,7 +11,12 @@ import oroverlib as orover
 from base_process import baseprocess
 import time
 import base64
+import configparser
+import os
 from math import cos, isfinite, pi, radians, sin, degrees
+
+CONFIG_CHECK_INTERVAL = 1.0
+CONFIG_SETTLE_SECONDS = 2.0
 
 CELL_UNKNOWN  = 0
 CELL_FREE     = 1
@@ -60,22 +65,16 @@ class handler:
 
 
     def event_object_detected(self, message):
-        sensor = p.enum_to_name(message.get('src'))
         body = message.get('body', {})
-        if "distance" not in body:
-            p.logger.warning(f"Discarded for sensor {sensor}: missing distance parameter in body")
-            return
-        d = body.get('distance', 0)
-        if d < 0:
-            p.logger.warning(f"Discarded for sensor {sensor}: distance {d} is negative")
-            return
-        #nav.update_grid_with_obstacle(
-        #    p.nav_state,
-        #    sensor,
-        #    d,
-        #    p.config.getfloat("boss", "max_obstacle_range_m", fallback=3.5),
-        #)
-
+        field_keys = ("distance", "sensor_angle")
+        for key in field_keys:
+            if key not in body:
+                p.logger.error(f"Missing field {key} in message {message}")
+                return False
+        distance = _as_float(body["distance"])
+        angle = _as_float(body["sensor_angle"])
+        update_navigation_obstacle(p.nav_state, distance / 100.0, angle)
+    
 
     def state_motion(self, message):
         # NOT IMPLEMENTED
@@ -159,7 +158,86 @@ class handler:
 
 
 class base(baseprocess):
-    pass
+    def run(self):
+        watcher = ConfigWatcher(self)
+        next_check = time.monotonic()
+        while self.running:
+            now = time.monotonic()
+            if now >= next_check:
+                watcher.check()
+                next_check = time.monotonic() + CONFIG_CHECK_INTERVAL
+
+            timeout_ms = max(0, int((next_check - time.monotonic()) * 1000))
+            if self.sub.poll(timeout_ms):
+                self.handle_message(self.sub.recv_string())
+
+
+def config_snapshot(config):
+    snapshot = {
+        section: dict(config.items(section, raw=True))
+        for section in config.sections()
+    }
+    if config.defaults():
+        snapshot[config.default_section] = dict(config.defaults())
+    return snapshot
+
+
+class ConfigWatcher:
+    def __init__(self, process):
+        self.process = process
+        self.last_snapshot = config_snapshot(process.config)
+        self.last_signature = None
+        self.pending_signature = None
+        self.pending_since = 0.0
+
+    def check(self):
+        try:
+            signature = self._signature(os.stat(self.process.configfile))
+        except OSError as exc:
+            self.pending_signature = None
+            self.process.logger.error("Cannot stat configuration file: %s", exc)
+            return
+
+        if signature == self.last_signature:
+            self.pending_signature = None
+            return
+        if signature != self.pending_signature:
+            self.pending_signature = signature
+            self.pending_since = time.monotonic()
+            return
+        if time.monotonic() - self.pending_since < CONFIG_SETTLE_SECONDS:
+            return
+
+        config = configparser.ConfigParser()
+        try:
+            with open(self.process.configfile, encoding="utf-8") as config_file:
+                config.read_file(config_file)
+                file_signature = self._signature(os.fstat(config_file.fileno()))
+            if file_signature != signature or self._signature(os.stat(self.process.configfile)) != signature:
+                self.pending_signature = None
+                return
+        except (OSError, UnicodeError, configparser.Error) as exc:
+            self.process.logger.error("Cannot read configuration file (%s)", type(exc).__name__)
+            return
+
+        snapshot = config_snapshot(config)
+        if self.last_signature is not None or snapshot != self.last_snapshot:
+            if not self.process.send_event(
+                src=orover.origin.orover_boss,
+                reason=orover.event.configChanged,
+                body={"config": snapshot},
+            ):
+                self.process.logger.error("Cannot publish configuration change")
+                return
+            self.last_snapshot = snapshot
+            self.process.logger.info("Published configuration change")
+
+        self.last_signature = signature
+        self.pending_signature = None
+
+    @staticmethod
+    def _signature(stat):
+        return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
 
 
 def _as_float(value):
@@ -169,26 +247,30 @@ def _as_float(value):
         return None
 
 
-def set_cell(x, y, value):
-    grid_size = p.nav_state["grid"]["size"]
+def set_cell(x, y, value, nav_state=None):
+    if nav_state is None:
+        nav_state = p.nav_state
+    grid_size = nav_state["grid"]["size"]
     if not (0 <= x < grid_size and 0 <= y < grid_size):
         return
     index = y * grid_size + x
     byte_index = index // 2
     shift = (index % 2) * 4
-    occupancy = p.nav_state["occupancy"]
+    occupancy = nav_state["occupancy"]
     occupancy[byte_index] &= ~(0b1111 << shift)
     occupancy[byte_index] |= (value & 0b1111) << shift
 
 
-def get_cell(x, y):
-    grid_size = p.nav_state["grid"]["size"]
+def get_cell(x, y, nav_state=None):
+    if nav_state is None:
+        nav_state = p.nav_state
+    grid_size = nav_state["grid"]["size"]
     if not (0 <= x < grid_size and 0 <= y < grid_size):
         return CELL_UNKNOWN
     index = y * grid_size + x
     byte_index = index // 2
     shift = (index % 2) * 4
-    return (p.nav_state["occupancy"][byte_index] >> shift) & 0b1111
+    return (nav_state["occupancy"][byte_index] >> shift) & 0b1111
 
 
 def reset_navigation():
@@ -198,6 +280,73 @@ def reset_navigation():
         nav_state["pose"].update(x_m=0.0, y_m=0.0, heading_deg=0.0, last_update_ts=time.time())
         origin = nav_state["grid"]["size"] // 2
         set_cell(origin, origin, CELL_CURRENT)
+
+
+def update_navigation_obstacle(nav_state, distance, angle):
+    # Mark free cells along a sensor ray and its measured endpoint as blocked
+
+    distance = _as_float(distance) # meters
+    angle = _as_float(angle) # degrees
+
+    # Extract relevant navigation grid and robot pose information.
+    grid = nav_state["grid"]
+    grid_size = grid["size"]
+    cellsize = _as_float(grid["cellsize"])
+    pose = nav_state["pose"]
+    pose_x = _as_float(pose.get("x_m", 0.0))
+    pose_y = _as_float(pose.get("y_m", 0.0))
+    heading = _as_float(pose.get("heading_deg", 0.0))
+
+    with p.nav_state_lock:
+        origin = grid_size // 2
+        start_x = round(origin + pose_x / cellsize)
+        start_y = round(origin + pose_y / cellsize)
+        # Rotate the sensor bearing into the map frame and project the range.
+        theta = radians(heading + angle)
+        endpoint_x = origin + (pose_x + distance * cos(theta)) / cellsize
+        endpoint_y = origin + (pose_y + distance * sin(theta)) / cellsize
+        if not isfinite(endpoint_x) or not isfinite(endpoint_y):
+            p.logger.error("Obstacle endpoint is outside the representable grid range")
+            return False
+        end_x = round(endpoint_x)
+        end_y = round(endpoint_y)
+
+        if not (0 <= start_x < grid_size and 0 <= start_y < grid_size):
+            p.logger.warning("Robot pose is outside the navigation grid")
+            return False
+
+        # Initialize Bresenham's line algorithm variables for ray tracing.
+        x, y = start_x, start_y
+        dx = abs(end_x - start_x)
+        dy = abs(end_y - start_y)
+        step_x = 1 if start_x < end_x else -1
+        step_y = 1 if start_y < end_y else -1
+        error = dx - dy
+
+        # Bresenham's line walk visits each grid cell crossed by the measurement.
+        while True:
+            if not (0 <= x < grid_size and 0 <= y < grid_size):
+                break
+
+            at_endpoint = x == end_x and y == end_y
+            if at_endpoint:
+                if (x, y) != (start_x, start_y):
+                    set_cell(x, y, CELL_BLOCKED, nav_state)
+            # Only clear unknown cells; don't erase earlier obstacle or path data.
+            elif get_cell(x, y, nav_state) == CELL_UNKNOWN:
+                set_cell(x, y, CELL_FREE, nav_state)
+
+            if at_endpoint:
+                break
+            twice_error = 2 * error
+            if twice_error > -dy:
+                error -= dy
+                x += step_x
+            if twice_error < dx:
+                error += dx
+                y += step_y
+
+    return True
 
 
 def update_navivation_state(nav_state, left_speed, right_speed):

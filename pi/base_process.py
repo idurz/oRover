@@ -268,7 +268,8 @@ class baseprocess:
             # find src in enums for better logging, otherwise log the numeric value
             src_name = self.enum_to_name(src)
             reason_name = self.enum_to_name(reason)
-            self.logger.debug(f"Preparing to send message {msg_id} for event with src {src_name}, reason {reason_name}, body {body} and prio {prio}")
+            logged_body = "<redacted>" if reason == orover.event.configChanged else body
+            self.logger.debug(f"Preparing to send message {msg_id} for event with src {src_name}, reason {reason_name}, body {logged_body} and prio {prio}")
 
             if not isinstance (src,(orover.origin, orover.actuator, orover.controller)):
                 self.logger.error(f"Invalid 'src' field in message {msg_id}, must be known enum ({src})")
@@ -284,7 +285,7 @@ class baseprocess:
                 try:
                     body_field = json.loads(body)
                 except (json.JSONDecodeError, ValueError):
-                    self.logger.error(f"Body in message {msg_id} is not valid JSON ({body})")
+                    self.logger.error(f"Body in message {msg_id} is not valid JSON ({logged_body})")
                     return False
 
             # priority: accept an int or Priority member
@@ -423,9 +424,12 @@ class baseprocess:
         topic, msg = self.demogrify(topicmsg)
         token = self.set_log_guid(msg.get("id") if isinstance(msg, dict) else "-")
         is_navigation_grid = isinstance(topicmsg, str) and topicmsg.startswith("state.navigation_grid ")
+        is_config_change = topic == "event.configChanged"
 
         try:
-            if is_navigation_grid:
+            if is_config_change:
+                self.logger.debug("Message received : event.configChanged (payload redacted)")
+            elif is_navigation_grid:
                 self.logger.debug("Message received : state.navigation_grid (navigation grid payload not shown due to size)")
             elif isinstance(msg, dict):
                 self.logger.debug("Message received : %s", self.mogrify(topic, _without_message_id(msg)))
@@ -440,8 +444,11 @@ class baseprocess:
                 self.logger.debug("Process is paused, ignoring message with topic %s", topic)
                 return None
 
-            if not self.valid_message(msg):
-                self.logger.error("Invalid message: %s", _without_message_id(msg))
+            validation_message = msg
+            if is_config_change and isinstance(msg, dict) and "body" in msg:
+                validation_message = {**msg, "body": "<redacted>"}
+            if not self.valid_message(validation_message):
+                self.logger.error("Invalid message: %s", _without_message_id(validation_message))
                 return None   
                     
             reason = msg['reason']
@@ -452,7 +459,9 @@ class baseprocess:
                 return None
             
             handler_routine(msg)
-            if is_navigation_grid:
+            if is_config_change:
+                self.logger.debug("Message handled : event.configChanged (payload redacted)")
+            elif is_navigation_grid:
                 self.logger.debug("Message handled : state.navigation_grid")
             else:
                 self.logger.debug("Message handled : %s", self.mogrify(topic, _without_message_id(msg)))

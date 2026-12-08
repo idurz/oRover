@@ -22,7 +22,7 @@ class ultrasonic(baseprocess):
             #Each sensor turn by turn
             for s in sensors:
                 distance = measure_distance(s['echopin'],s['triggerpin'])
-                if not distance is None and (distance == 0 or distance < object_notify_distance):
+                if not distance is None and (distance <= 0 or distance < object_notify_distance):
                     self.send_event(src = s['sensorid']
                                           ,reason = orover.event.object_detected
                                           ,body = {"distance": distance,"sensor_angle":s["sensor_angle"]})

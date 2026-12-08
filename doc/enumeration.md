@@ -199,4 +199,4 @@ This section contains the known enumerations and the explanation
 | manualOverride             | Manual override activated, indicating that a human operator has taken control of the robot's operations |
 | remoteCommand              | Remote command received, indicating that the robot has received a command from a remote source |
 | heartbeat                  | Robot has received expected heartbeat signal from a critical system or component within a specified time frame |
-| configChanged              | Robot's configuration has been updated or modified, which may involve changes to its behavior |
+| configChanged              | BOSS broadcasts the full configuration after a file change; settings are not applied automatically. See [configuration.md](configuration.md). |

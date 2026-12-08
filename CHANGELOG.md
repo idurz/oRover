@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## Update 2026-12-08
+
+### Configuration notifications
+- Have BOSS monitor the active configuration file and publish the full
+  configuration as `event.configChanged` after a stable file change.
+- Redact configuration event payloads from `baseprocess` message logs. The
+  broadcast still contains secrets and is visible to event-bus subscribers.
+- Document that settings are not applied dynamically and still require a
+  restart, and add focused tests for change detection and log redaction.
+
 ## Update 2026-12-06
 
 ### Navigation

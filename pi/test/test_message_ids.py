@@ -7,7 +7,7 @@ import unittest
 import uuid
 import base64
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 PI_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -76,6 +76,36 @@ class MessageIdTest(unittest.TestCase):
         self.assertFalse(self.process.valid_uuid("=" * 22))
         non_v4_id = base64.urlsafe_b64encode(bytes(16)).rstrip(b"=").decode("ascii")
         self.assertFalse(self.process.valid_uuid(non_v4_id))
+
+    def test_config_change_payload_is_not_logged_on_send_or_receive(self):
+        oroverlib = baseprocess.send_event.__globals__["orover"]
+
+        self.process.logger = Mock()
+        self.process.pub = Mock()
+        self.process.myname = "boss"
+        secret = "sensitive-config-value"
+        sent_ok = self.process.send_event(
+            src=oroverlib.origin.orover_boss,
+            reason=oroverlib.event.configChanged,
+            body={"config": {"app": {"secret_key": secret}}},
+        )
+        self.assertTrue(sent_ok, str(self.process.logger.mock_calls))
+        sent = self.process.pub.send_string.call_args.args[0]
+        self.assertIn(secret, sent)
+
+        self.process.known_topics = ["event.configChanged"]
+        self.process.pause = False
+        receiver = Mock()
+        self.process.dispatch = {oroverlib.event.configChanged: receiver}
+        self.process.handle_message(sent)
+        self.assertEqual(receiver.call_args.args[0]["body"]["config"]["app"]["secret_key"], secret)
+
+        # A malformed envelope must not expose the payload in validation logs either.
+        topic, payload = sent.split(" ", 1)
+        message = json.loads(payload)
+        del message["id"]
+        self.process.handle_message(topic + " " + json.dumps(message))
+        self.assertNotIn(secret, str(self.process.logger.mock_calls))
 
 
 if __name__ == "__main__":

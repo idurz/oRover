@@ -145,7 +145,7 @@ function renderGrid() {
     }
   }
 
-  document.getElementById("gridInfo").textContent = `${rows} x ${cols} cells which is in real world ${(rows * gridMap.resolution).toFixed(2)}m x ${(cols * gridMap.resolution).toFixed(2)}m`;
+  document.getElementById("gridInfo").textContent = `${rows} x ${cols} cells \nreal world ${(rows * gridMap.resolution).toFixed(2)}m x ${(cols * gridMap.resolution).toFixed(2)}m`;
 } // renderGrid
 
 
@@ -285,6 +285,41 @@ async function sendAction(action) {
     console.error(e);
   }
 } // sendAction
+
+const joystickPending = [];
+let joystickSending = false;
+
+async function controlJoystick(stickData) {
+  const centered = stickData.cardinalDirection === "C";
+  const command = {
+    action: "joystick",
+    x: centered ? 0 : Number(stickData.x),
+    y: centered ? 0 : Number(stickData.y),
+  };
+  const last = joystickPending[joystickPending.length - 1];
+  if (last && (last.x !== 0 || last.y !== 0)) joystickPending.pop();
+  joystickPending.push(command);
+  if (joystickSending) return;
+
+  joystickSending = true;
+  const status = document.getElementById("joystickStatus");
+  while (joystickPending.length) {
+    const command = joystickPending.shift();
+    try {
+      const response = await fetch("/control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(command),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      status.textContent = "";
+    } catch (error) {
+      console.error("Joystick control failed:", error);
+      status.textContent = "Joystick command failed; check the rover and connection.";
+    }
+  }
+  joystickSending = false;
+}
 
 async function requestShutdown() {
   if (!window.confirm("This will stop oRover services but will not switch off power. Wait for this control panel to disconnect before manually switching off power. Continue?")) {
